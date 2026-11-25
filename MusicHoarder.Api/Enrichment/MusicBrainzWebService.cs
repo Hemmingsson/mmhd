@@ -67,6 +67,8 @@ public record MusicBrainzUrlRelation(string Type, string Url);
 
 public interface IMusicBrainzWebService
 {
+    Task<MusicBrainzArtistProfile?> ArtistProfileForUrlAsync(string url, CancellationToken ct)
+        => Task.FromResult<MusicBrainzArtistProfile?>(null);
     Task<string?> CountryForDiscogsLabelAsync(long labelId, CancellationToken ct) => Task.FromResult<string?>(null);
     Task<string?> DiscogsReleaseIdAsync(Guid release, CancellationToken ct) => Task.FromResult<string?>(null);
     Task<MusicBrainzRecording?> LookupByRecordingIdAsync(string mbid, CancellationToken ct = default);

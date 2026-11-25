@@ -12,6 +12,67 @@ namespace MusicHoarder.Api.Tests.Catalog;
 public class LibraryProfileTests
 {
     [Fact]
+    public void MusicBrainzMapsRelationshipDirectionAndAliases()
+    {
+        var json = System.Text.Json.Nodes.JsonNode.Parse("""
+            {"annotation":"Artist description", "country":"DE", "aliases":[{"name":"Other name"}],
+             "relations":[
+               {"type":"member of band","direction":"forward","artist":{"id":"11111111-1111-1111-1111-111111111111","name":"Group"}},
+               {"type":"member of band","direction":"backward","artist":{"id":"22222222-2222-2222-2222-222222222222","name":"Person"}},
+               {"type":"official homepage","url":{"resource":"https://example.org"}}]}
+            """)!.AsObject();
+        var profile = MusicHoarder.Api.Enrichment.MusicBrainzWebService.MapArtistProfile(Guid.NewGuid(), json);
+        Assert.Equal("Artist description", profile.Description);
+        Assert.Equal("Other name", Assert.Single(profile.Aliases));
+        Assert.Equal("Group", Assert.Single(profile.Relationships, r => !r.IsMember).Name);
+        Assert.Equal("Person", Assert.Single(profile.Relationships, r => r.IsMember).Name);
+        Assert.Equal("https://example.org", Assert.Single(profile.Links));
+    }
+
+    [Fact]
+    public void FallbackFillsMissingFieldsWithoutReplacingDiscogsMetadata()
+    {
+        var primary = new LibraryProfile("Artist", "Discogs bio", null, "Real name", null, null,
+            [], [new("Discogs group", "https://www.discogs.com/artist/1")], ["Existing"], [], null);
+        var fallback = new MusicHoarder.Api.Enrichment.MusicBrainzArtistProfile(
+            "https://musicbrainz.org/artist/test", "Other bio", "SE", ["Existing", "Alias"],
+            ["javascript:alert(1)", "https://example.org"], [new("Member", "https://musicbrainz.org/artist/member", true)]);
+        var merged = LibraryProfiles.MergeArtistProfile(primary, fallback);
+        Assert.Equal("Discogs bio", merged.Profile);
+        Assert.Equal("Real name", merged.RealName);
+        Assert.Equal("SE", merged.Country);
+        Assert.Equal(2, merged.Variations.Count);
+        Assert.Equal("Discogs group", Assert.Single(merged.Groups).Name);
+        Assert.Equal("Member", Assert.Single(merged.Members!).Name);
+        Assert.DoesNotContain(merged.Links, l => l.StartsWith("javascript:"));
+        Assert.Equal("Other bio", LibraryProfiles.MergeArtistProfile(primary with { Profile = " " }, fallback).Profile);
+    }
+
+    [Theory]
+    [InlineData(MusicHoarder.Api.Persistence.ArtistCatalogLinkStatus.Chosen, 200)]
+    [InlineData(MusicHoarder.Api.Persistence.ArtistCatalogLinkStatus.Linked, 200)]
+    [InlineData(MusicHoarder.Api.Persistence.ArtistCatalogLinkStatus.Unconfirmed, 204)]
+    public async Task OnlyConfirmedDeezerIdentitySuppliesFallback(MusicHoarder.Api.Persistence.ArtistCatalogLinkStatus status, int expected)
+    {
+        await using var db = CatalogTestKit.NewContext();
+        db.ArtistCatalogLinks.Add(new() { ArtistKey = MusicHoarder.Api.Matching.TitleNormalizer.NormalizeForSearch("Artist"),
+            Status = status, DeezerArtistId = "123", PictureUrl = "https://example.org/portrait.jpg" });
+        await db.SaveChangesAsync();
+        using var cache = new MemoryCache(new MemoryCacheOptions());
+        var result = await LibraryProfiles.GetAsync("artist", "Artist", db, new CatalogQueryService(db),
+            new CatalogIngestor(db, TimeProvider.System, CatalogIngestionTestKit.Monitor(CatalogIngestionTestKit.Options())),
+            new FakeDiscogsClient(), new FakeMusicBrainz(), cache, default);
+        Assert.Equal(expected, ((IStatusCodeHttpResult)result).StatusCode);
+        if (expected == 200)
+        {
+            var profile = Assert.IsType<LibraryProfile>(((IValueHttpResult)result).Value);
+            Assert.Equal("https://example.org/portrait.jpg", profile.Image);
+            Assert.Contains("https://www.deezer.com/artist/123", profile.Links);
+            Assert.Null(profile.DiscogsId);
+        }
+    }
+
+    [Fact]
     public async Task ArtistProfileCannotBypassIdentityReviewWithANameSearch()
     {
         await using var db = CatalogTestKit.NewContext();

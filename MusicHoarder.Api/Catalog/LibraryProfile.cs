@@ -98,13 +98,13 @@ internal static partial class LibraryProfiles
             }
             catch (Exception ex) when (ex is DiscogsApiException or ProviderRateLimitedException or HttpRequestException)
             {
-                return Results.StatusCode(StatusCodes.Status503ServiceUnavailable);
+                // A Discogs outage must not hide an already confirmed fallback profile.
             }
         }
         return await GetAsync(kind, name, db, catalog, ingestor, discogs, musicBrainz, cache, ct);
     }
 
-    internal static async Task<IResult> GetAsync(string kind, string name, MusicHoarderDbContext db,
+    internal static async Task<IResult> GetDiscogsAsync(string kind, string name, MusicHoarderDbContext db,
         ICatalogQueryService catalog, ICatalogIngestor ingestor, IDiscogsClient discogs, IMusicBrainzWebService musicBrainz,
         IMemoryCache cache, CancellationToken ct)
     {
@@ -198,7 +198,7 @@ internal static partial class LibraryProfiles
                 DiscogsUrl = $"https://www.discogs.com/artist/{id}"
             }, CatalogEntityKind.Artist, db, ct));
         }
-        catch (Exception ex) when (ex is DiscogsApiException or ProviderRateLimitedException)
+        catch (Exception ex) when (ex is DiscogsApiException or ProviderRateLimitedException or HttpRequestException)
         {
             return stored != null || fallback.DiscogsId != null ? Results.Ok(fallback) : Results.StatusCode(StatusCodes.Status503ServiceUnavailable);
         }
