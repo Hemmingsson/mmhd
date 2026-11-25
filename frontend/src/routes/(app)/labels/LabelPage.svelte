@@ -132,8 +132,6 @@
       {@render heading(requested, null)}
     {:then data}
       {@render heading(requested, data)}
-      {#if data?.discogsId}{#key data.discogsId}<DiscogsEditions id={data.discogsId} />{/key}
-      {:else if isAdmin(page.data.user)}<p>No confirmed Discogs label.</p>{/if}
     {:catch}
       {@render heading(requested, null)}
       <button onclick={() => attempt++}>Retry loading Discogs label</button>
@@ -183,6 +181,12 @@
     {:else if loading}<p>Loading library…</p>{:else if error}<button onclick={retry}
         >Retry loading library</button
       >{:else}<p>No releases in your library have this label.</p>{/if}
+    {#await profile then data}
+      {#if data?.discogsId}{#key data.discogsId}<DiscogsEditions id={data.discogsId} />{/key}
+      {:else if isAdmin(page.data.user)}<p>No confirmed Discogs label.</p>{/if}
+    {:catch}
+      <!-- The profile section above owns the retry action. -->
+    {/await}
   {:else if loading && !groups.length}<p>Loading labels…</p>
   {:else if error && !groups.length}<button onclick={retry}>Retry loading labels</button>
   {:else}
