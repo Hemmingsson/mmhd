@@ -1,7 +1,12 @@
 <script lang="ts">
   import { ExternalLink, LoaderCircle } from '@lucide/svelte';
   import { toast } from 'svelte-sonner';
-  import { acquireCatalogRelease, fetchCatalogAvailability } from '#lib/catalog/api.ts';
+  import {
+    acquireCatalogRelease,
+    fetchCatalogAvailability,
+    queueDiscogsReleases
+  } from '#lib/catalog/api.ts';
+  import { acquireSummary } from '#lib/artist-discography.ts';
   import { formatConfidence } from '#lib/catalog/format.ts';
   import type {
     CatalogAcquireResultDto,
@@ -14,10 +19,12 @@
 
   type Props = {
     releaseId: number;
+    discogsId: number;
     class?: string;
   };
-  const { releaseId, class: className }: Props = $props();
+  const { releaseId, discogsId, class: className }: Props = $props();
 
+  let searchQueued = $state(false);
   let reloadToken = $state(0);
   let busy = $state(false);
   let acquireResult = $state<CatalogAcquireResultDto | null>(null);
@@ -62,6 +69,28 @@
     }
   }
 
+  async function queueSearch() {
+    busy = true;
+    try {
+      const result = await queueDiscogsReleases([discogsId]);
+      const release = result.results[0];
+      if (release?.error) {
+        toast.error(release.error);
+      } else if (result.queued || release?.alreadyQueued) {
+        searchQueued = !result.capped && !result.skippedReleases;
+        toast.success('Search queued', { description: acquireSummary(result) });
+      } else if (release?.alreadyOwned) {
+        toast.message('Already in your library');
+      } else {
+        toast.message('No tracks were queued');
+      }
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : 'Could not queue search');
+    } finally {
+      busy = false;
+    }
+  }
+
   function statusLabel(status: string): string {
     switch (status) {
       case 'owned':
@@ -69,7 +98,7 @@
       case 'available':
         return 'Available to acquire';
       case 'unavailable':
-        return 'Not available from providers';
+        return 'No matched streaming edition';
       default:
         return status;
     }
@@ -129,10 +158,28 @@
           onclick={() => void acquire(availability)}
         >
           {#if busy}<LoaderCircle class="size-4 animate-spin" />{/if}
-          Acquire
+          Get
+        </Button>
+      {:else if availability.status === 'unavailable'}
+        <Button
+          variant="tinted"
+          size="sm"
+          class="rounded-full"
+          disabled={busy || searchQueued}
+          onclick={() => void queueSearch()}
+        >
+          {#if busy}<LoaderCircle class="size-4 animate-spin" />{/if}
+          {searchQueued ? 'Search queued' : 'Get'}
         </Button>
       {/if}
     </div>
+
+    {#if availability.status === 'unavailable'}
+      <p class="text-muted-foreground text-footnote md:text-xs">
+        Get queues a search for the missing tracks. Tracks that no provider finds are marked Not
+        found.
+      </p>
+    {/if}
 
     {#if availability.editions.length > 0}
       <fieldset class="flex flex-col gap-2">

@@ -152,8 +152,8 @@
     ><AlertDialog.Header
       ><AlertDialog.Title>Get missing tracks from {remaining.length} releases?</AlertDialog.Title>
       <AlertDialog.Description
-        >Queue missing tracks for download. Tracks already owned or on the way are skipped. The
-        server’s request limit applies.</AlertDialog.Description
+        >Queue a download search for missing tracks. Tracks that no provider finds are marked Not
+        found. Tracks already owned or on the way are skipped. The server’s request limit applies.</AlertDialog.Description
       ></AlertDialog.Header
     >
     <AlertDialog.Footer

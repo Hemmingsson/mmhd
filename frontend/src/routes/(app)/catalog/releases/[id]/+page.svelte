@@ -123,7 +123,7 @@
 
         <CatalogImageGallery images={detail.images} />
 
-        <CatalogAvailabilityPanel releaseId={detail.id} />
+        <CatalogAvailabilityPanel releaseId={detail.id} discogsId={detail.discogsId} />
 
         {#if detail.notes}
           <section aria-labelledby="release-notes">
