@@ -60,6 +60,8 @@ services:
       Slskd__DownloadsDirectory: "${SLSKD_DOWNLOADS_DIR:-/data/slskd-downloads}"
       Discogs__Token: "${DISCOGS_TOKEN:-}"
       Discogs__EnableEnrichmentProvider: "${DISCOGS_ENRICHMENT:-false}"
+      Discogs__EnableTracklistProvider: "${DISCOGS_TRACKLISTS:-false}"
+      Discogs__DownloadImages: "${DISCOGS_DOWNLOAD_IMAGES:-false}"
       Discogs__EnableBackfill: "${DISCOGS_BACKFILL:-false}"
       StreamingFlac__SidecarUrl: "${SPOTIFLAC_SIDECAR_URL:-}"
       Frontend__PublicBaseUrl: "${PUBLIC_BASE_URL:-http://localhost:3000}"
