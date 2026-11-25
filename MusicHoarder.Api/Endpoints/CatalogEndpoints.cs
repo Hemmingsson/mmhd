@@ -42,7 +42,7 @@ public static class CatalogEndpoints
         group.MapGet("/styles", ListStyles);
         group.MapGet("/facets", GetFacets);
         group.MapGet("/library-artist", FindLibraryArtist);
-        group.MapGet("/library-profile", LibraryProfiles.GetAsync);
+        group.MapGet("/library-profile", LibraryProfiles.GetResolvedAsync);
         group.MapGet("/releases/{id:int}/availability", GetAvailability);
         group.MapPost("/releases/{id:int}/acquire", Acquire);
         group.MapGet("/images/{id:int}", GetImage);
@@ -50,24 +50,46 @@ public static class CatalogEndpoints
         return app;
     }
 
+    private static async Task RefreshDetailAsync(Func<CancellationToken, Task> refresh, CancellationToken ct)
+    {
+        using var budget = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        budget.CancelAfter(TimeSpan.FromSeconds(90));
+        try
+        {
+            await refresh(budget.Token);
+        }
+        catch (Exception ex) when (ex is DiscogsApiException or ProviderRateLimitedException or HttpRequestException)
+        {
+            // The stored graph remains browsable during a provider outage or rate limit.
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            // Provider timeout. Caller cancellation still propagates.
+        }
+    }
+
     internal static async Task<IResult> ListArtists(
         [AsParameters] CatalogListQuery query, ICatalogQueryService catalog, CancellationToken ct) =>
         Results.Ok(await catalog.ListArtistsAsync(query, ct));
 
-    internal static async Task<IResult> GetArtist(int id, ICatalogQueryService catalog, CancellationToken ct)
+    internal static async Task<IResult> GetArtist(int id, ICatalogQueryService catalog, ICatalogFetcher fetcher, CancellationToken ct)
     {
         var dto = await catalog.GetArtistAsync(id, ct);
-        return dto is null ? Results.NotFound() : Results.Ok(dto);
+        if (dto is null) return Results.NotFound();
+        await RefreshDetailAsync(token => fetcher.EnsureArtistAsync(dto.DiscogsId, withDiscography: true, ct: token), ct);
+        return Results.Ok(await catalog.GetArtistAsync(id, ct));
     }
 
     internal static async Task<IResult> ListLabels(
         [AsParameters] CatalogListQuery query, ICatalogQueryService catalog, CancellationToken ct) =>
         Results.Ok(await catalog.ListLabelsAsync(query, ct));
 
-    internal static async Task<IResult> GetLabel(int id, ICatalogQueryService catalog, CancellationToken ct)
+    internal static async Task<IResult> GetLabel(int id, ICatalogQueryService catalog, ICatalogFetcher fetcher, CancellationToken ct)
     {
         var dto = await catalog.GetLabelAsync(id, ct);
-        return dto is null ? Results.NotFound() : Results.Ok(dto);
+        if (dto is null) return Results.NotFound();
+        await RefreshDetailAsync(token => fetcher.EnsureLabelAsync(dto.DiscogsId, withReleases: true, ct: token), ct);
+        return Results.Ok(await catalog.GetLabelAsync(id, ct));
     }
 
     internal static async Task<IResult> ListDiscogsArtistReleases(long id, int page, IDiscogsClient client, MusicHoarderDbContext db, CancellationToken ct)
@@ -192,20 +214,24 @@ public static class CatalogEndpoints
         [AsParameters] CatalogReleaseQuery query, ICatalogQueryService catalog, CancellationToken ct) =>
         Results.Ok(await catalog.ListMastersAsync(query, ct));
 
-    internal static async Task<IResult> GetMaster(int id, ICatalogQueryService catalog, CancellationToken ct)
+    internal static async Task<IResult> GetMaster(int id, ICatalogQueryService catalog, ICatalogFetcher fetcher, CancellationToken ct)
     {
         var dto = await catalog.GetMasterAsync(id, ct);
-        return dto is null ? Results.NotFound() : Results.Ok(dto);
+        if (dto is null) return Results.NotFound();
+        await RefreshDetailAsync(token => fetcher.EnsureMasterAsync(dto.DiscogsId, withVersions: true, ct: token), ct);
+        return Results.Ok(await catalog.GetMasterAsync(id, ct));
     }
 
     internal static async Task<IResult> ListReleases(
         [AsParameters] CatalogReleaseQuery query, ICatalogQueryService catalog, CancellationToken ct) =>
         Results.Ok(await catalog.ListReleasesAsync(query, ct));
 
-    internal static async Task<IResult> GetRelease(int id, ICatalogQueryService catalog, CancellationToken ct)
+    internal static async Task<IResult> GetRelease(int id, ICatalogQueryService catalog, ICatalogFetcher fetcher, CancellationToken ct)
     {
         var dto = await catalog.GetReleaseAsync(id, ct);
-        return dto is null ? Results.NotFound() : Results.Ok(dto);
+        if (dto is null) return Results.NotFound();
+        await RefreshDetailAsync(token => fetcher.EnsureReleaseAsync(dto.DiscogsId, ct: token), ct);
+        return Results.Ok(await catalog.GetReleaseAsync(id, ct));
     }
 
     internal static async Task<IResult> ListTracks(

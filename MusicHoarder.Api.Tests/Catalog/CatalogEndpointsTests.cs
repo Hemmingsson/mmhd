@@ -22,6 +22,34 @@ namespace MusicHoarder.Api.Tests.Catalog;
 
 public class CatalogEndpointsTests
 {
+    [Fact]
+    public async Task OpeningArtistHydratesItsProfileAndDiscographyAndKeepsCachedDataDuringOutage()
+    {
+        await using var db = CatalogTestKit.NewContext();
+        var document = Ingestion.CatalogIngestionTestKit.Document<MusicHoarder.Api.Discogs.DiscogsArtist>("artist-45-aphex-twin.json");
+        var artist = new CatalogArtist { DiscogsId = 45, Name = "Aphex Twin", NameKey = "aphex twin",
+            FetchState = CatalogFetchState.Listed, CreatedAtUtc = DateTime.UtcNow };
+        db.CatalogArtists.Add(artist);
+        await db.SaveChangesAsync();
+        var client = new Ingestion.FakeDiscogsClient();
+        client.Artists[45] = document;
+        client.ArtistReleases[45] = [new(new(1, 1, 100, 1), [new(12345, "release", "Unstreamed record")])];
+        var options = Ingestion.CatalogIngestionTestKit.Monitor(Ingestion.CatalogIngestionTestKit.Options());
+        var ingestor = new MusicHoarder.Api.Catalog.Ingestion.CatalogIngestor(db, TimeProvider.System, options);
+        var fetcher = new MusicHoarder.Api.Catalog.Ingestion.CatalogFetcher(client, ingestor, db,
+            TimeProvider.System, options, NullLogger<MusicHoarder.Api.Catalog.Ingestion.CatalogFetcher>.Instance);
+        var query = new CatalogQueryService(db);
+        var result = await CatalogEndpoints.GetArtist(artist.Id, query, fetcher, default);
+        var dto = Value<CatalogArtistDetailDto>(result);
+        Assert.Equal(document.Value.Profile, dto.Profile);
+        Assert.Equal("Unstreamed record", Assert.Single(dto.Discography).Title);
+        Assert.NotEmpty(db.CatalogRawSnapshots);
+        client.IsEnabled = false;
+        result = await CatalogEndpoints.GetArtist(artist.Id, query, fetcher, default);
+        Assert.Equal(dto.Profile, Value<CatalogArtistDetailDto>(result).Profile);
+        Assert.Equal(1, client.ArtistCalls);
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
@@ -67,7 +95,7 @@ public class CatalogEndpointsTests
         var graph = CatalogTestKit.SeedDiscogsOnlyRelease(db);
         var catalog = new CatalogQueryService(db);
 
-        var result = await CatalogEndpoints.GetRelease(graph.Release.Id, catalog, default);
+        var result = await CatalogEndpoints.GetRelease(graph.Release.Id, catalog, new FakeCatalogFetcher(), default);
 
         Assert.Equal(StatusCodes.Status200OK, Status(result));
         var dto = Value<CatalogReleaseDetailDto>(result);

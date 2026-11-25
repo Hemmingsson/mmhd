@@ -12,6 +12,22 @@ namespace MusicHoarder.Api.Tests.Catalog;
 public class LibraryProfileTests
 {
     [Fact]
+    public async Task ArtistProfileCannotBypassIdentityReviewWithANameSearch()
+    {
+        await using var db = CatalogTestKit.NewContext();
+        var client = new FakeIdentityDiscogsClient
+        {
+            ThrowOnSearch = new InvalidOperationException("Profile rendering must use a reviewed identity")
+        };
+        using var cache = new MemoryCache(new MemoryCacheOptions());
+        var result = await LibraryProfiles.GetAsync("artist", "Unconfirmed artist", db,
+            new CatalogQueryService(db), new CatalogIngestor(db, TimeProvider.System,
+                CatalogIngestionTestKit.Monitor(CatalogIngestionTestKit.Options())), client, new FakeMusicBrainz(), cache, default);
+        Assert.Equal(204, ((IStatusCodeHttpResult)result).StatusCode);
+        Assert.Equal(0, client.RequestsSent);
+    }
+
+    [Fact]
     public async Task LabelUsesConfirmedLocalIdentityWhenSearchIsUnavailable()
     {
         await using var db = CatalogTestKit.NewContext();

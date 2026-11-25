@@ -85,6 +85,25 @@ internal static partial class LibraryProfiles
             ? ids[0].Id : null;
     }
 
+    internal static async Task<IResult> GetResolvedAsync(string kind, string name, MusicHoarderDbContext db,
+        ICatalogQueryService catalog, ICatalogIngestor ingestor, IDiscogsClient discogs, IMusicBrainzWebService musicBrainz,
+        IMemoryCache cache, ICatalogIdentityService identities, Auth.ICurrentUserAccessor user, CancellationToken ct)
+    {
+        if (kind == "artist" && !string.IsNullOrWhiteSpace(name) && name.Length <= 512
+            && await catalog.FindArtistForLibraryNameAsync(name, ct) == null)
+        {
+            try
+            {
+                await identities.ResolveArtistAsync(user.UserId, name, null, false, ct);
+            }
+            catch (Exception ex) when (ex is DiscogsApiException or ProviderRateLimitedException or HttpRequestException)
+            {
+                return Results.StatusCode(StatusCodes.Status503ServiceUnavailable);
+            }
+        }
+        return await GetAsync(kind, name, db, catalog, ingestor, discogs, musicBrainz, cache, ct);
+    }
+
     internal static async Task<IResult> GetAsync(string kind, string name, MusicHoarderDbContext db,
         ICatalogQueryService catalog, ICatalogIngestor ingestor, IDiscogsClient discogs, IMusicBrainzWebService musicBrainz,
         IMemoryCache cache, CancellationToken ct)
@@ -115,7 +134,7 @@ internal static partial class LibraryProfiles
         }
         try
         {
-            if (id == null)
+            if (id == null && kind == "label")
             {
                 var result = await discogs.SearchAsync(new(Type: kind, Query: name), perPage: 100, ct: ct);
                 id = UniqueExactId(result, kind, name);
