@@ -36,6 +36,31 @@ public class CatalogImageDownloaderTests : IDisposable
     }
 
     [Fact]
+    public async Task FailedImageRetriesAfterDelayAndKeepsDownloadedFiles()
+    {
+        var (db, client, downloader, images) = await ArrangeArtistImagesAsync();
+        await using var context = db;
+        foreach (var image in images)
+        {
+            image.Status = CatalogImageStatus.Downloaded;
+        }
+        var failed = images[0];
+        failed.Status = CatalogImageStatus.Failed;
+        failed.DownloadedAtUtc = CatalogIngestionTestKit.Clock().GetUtcNow().UtcDateTime;
+        await db.SaveChangesAsync();
+        client.Images[failed.SourceUrl] = new DiscogsImageBytes("recovered"u8.ToArray(), "image/jpeg");
+        Assert.Equal(0, await downloader.DownloadPendingAsync(10));
+
+        failed.DownloadedAtUtc = failed.DownloadedAtUtc.Value.AddHours(-2);
+        await db.SaveChangesAsync();
+        Assert.Equal(1, await downloader.DownloadPendingAsync(10));
+        Assert.Equal(CatalogImageStatus.Downloaded, failed.Status);
+        Assert.Null(failed.LastError);
+        Assert.Empty(Directory.GetFiles(_imageDir, "*.tmp", SearchOption.AllDirectories));
+        Assert.Equal(1, client.ImageDownloadCalls);
+    }
+
+    [Fact]
     public async Task DownloadPending_Writes_File_Checksum_And_Marks_Downloaded()
     {
         await using var db = CatalogIngestionTestKit.NewContext();

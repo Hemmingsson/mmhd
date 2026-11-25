@@ -70,6 +70,52 @@ public class CatalogFetcherTests
     }
 
     [Fact]
+    public async Task InterruptedListingResumesBeyondTwentyPages()
+    {
+        var first = JsonPage().Items[0];
+        var pages = Enumerable.Range(1, 21).Select(n => new DiscogsPage<DiscogsArtistReleaseEntry>(
+            new(n, 21, 1, 21), [first with { Id = 1000 + n }])).ToList();
+        var (fetcher, client, _, db) = Create(c =>
+        {
+            c.Artists[45] = CatalogIngestionTestKit.Document<DiscogsArtist>("artist-45-aphex-twin.json");
+            c.ArtistReleases[45] = pages.Take(20).ToList();
+        });
+        await fetcher.EnsureArtistAsync(45, true);
+        Assert.Equal(20, db.CatalogListingPages.Count());
+        client.ArtistReleases[45] = pages;
+        var artist = await fetcher.EnsureArtistAsync(45, true);
+        Assert.Equal(22, client.ArtistReleaseCalls);
+        Assert.Equal(21, artist!.DiscographyItemCount);
+        Assert.Empty(db.CatalogListingPages);
+    }
+
+    [Fact]
+    public async Task EnsureArtist_Truncated_Listing_Does_Not_Drop_Unseen_Entries()
+    {
+        var full = JsonPage();
+        var (fetcher, client, _, db) = Create(c =>
+        {
+            c.Artists[45] = CatalogIngestionTestKit.Document<DiscogsArtist>("artist-45-aphex-twin.json");
+            c.ArtistReleases[45] = [full];
+        });
+
+        var artist = await fetcher.EnsureArtistAsync(45, withDiscography: true);
+        Assert.Equal(5, artist!.DiscographyItemCount);
+
+        client.ArtistReleases[45] =
+        [
+            new DiscogsPage<DiscogsArtistReleaseEntry>(
+                new DiscogsPagination(1, 2, full.Pagination.PerPage, 1),
+                [full.Items[0]]),
+        ];
+
+        var again = await fetcher.EnsureArtistAsync(45, withDiscography: true, force: true);
+        Assert.Equal(5, again!.DiscographyItemCount);
+        Assert.Equal(5, await Microsoft.EntityFrameworkCore.EntityFrameworkQueryableExtensions.CountAsync(
+            db.CatalogDiscographyEntries.Where(e => e.OwnerId == artist.Id)));
+    }
+
+    [Fact]
     public async Task EnsureArtist_404_Marks_Unavailable_And_Returns_Null()
     {
         var (fetcher, client, _, db) = Create(c =>

@@ -46,7 +46,7 @@ public class DiscogsMergeTests
 
         MetadataMerger.ApplyMatch(song, Winner(), 0.95, 1, 0.9, null, null, Supporting);
 
-        Assert.Equal("Electronic; Techno; IDM; Ambient", song.Genre);
+        Assert.Equal("Techno; IDM; Ambient", song.Genre);
     }
 
     [Fact]

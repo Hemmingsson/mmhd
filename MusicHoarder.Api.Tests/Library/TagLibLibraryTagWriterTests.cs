@@ -36,7 +36,7 @@ public class TagLibLibraryTagWriterTests : IDisposable
         Assert.Equal(["123"], xiph.GetField("DISCOGS_RELEASE_ID"));
         Assert.Equal(["electronic"], xiph.GetField("DISCOGS_ALBUM_GENRE"));
         Assert.Equal(["Dub Techno"], xiph.GetField("DISCOGS_ALBUM_STYLE"));
-        Assert.Equal(["Electronic", "Ambient", "Dub Techno"], file.Tag.Genres);
+        Assert.Equal(["Ambient", "Dub Techno"], file.Tag.Genres);
         Assert.Equal("Electronic; Ambient", song.Genre);
     }
 
@@ -69,7 +69,7 @@ public class TagLibLibraryTagWriterTests : IDisposable
         Assert.Empty(xiph.GetField("DISCOGS_RELEASE_ID"));
         Assert.Empty(xiph.GetField("DISCOGS_ALBUM_GENRE"));
         Assert.Empty(xiph.GetField("DISCOGS_ALBUM_STYLE"));
-        Assert.Equal(["Electronic", "Ambient"], file.Tag.Genres);
+        Assert.Equal(["Ambient"], file.Tag.Genres);
         Assert.Equal("Electronic; Ambient", song.Genre);
     }
 
@@ -93,7 +93,7 @@ public class TagLibLibraryTagWriterTests : IDisposable
         Assert.Equal(["123"], xiph.GetField("DISCOGS_RELEASE_ID"));
         Assert.Equal(["electronic"], xiph.GetField("DISCOGS_ALBUM_GENRE"));
         Assert.Equal(["Dub Techno"], xiph.GetField("DISCOGS_ALBUM_STYLE"));
-        Assert.Equal(["Electronic", "Ambient"], file.Tag.Genres);
+        Assert.Equal(["Ambient"], file.Tag.Genres);
         Assert.Equal("Electronic; Ambient", song.Genre);
     }
 
@@ -391,7 +391,7 @@ public class TagLibLibraryTagWriterTests : IDisposable
         using var file = TagLib.File.Create(path);
         var xiph = (TagLib.Ogg.XiphComment)file.GetTag(TagLib.TagTypes.Xiph);
 
-        Assert.Equal(["Hip Hop"], file.Tag.Genres);
+        Assert.Empty(file.Tag.Genres);
         Assert.Equal(["J. Doe"], file.Tag.Composers);
         Assert.Equal("© 2019 Def Jam", file.Tag.Copyright);
         Assert.Equal(["Def Jam"], xiph.GetField("LABEL"));

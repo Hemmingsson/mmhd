@@ -195,7 +195,7 @@ export const NAV_GROUPS: NavGroup[] = [
       },
       {
         id: 'genres',
-        label: 'Genres & styles',
+        label: 'Styles',
         href: '/genres',
         icon: AudioLines,
         keywords: 'discogs genre style tags library browse'

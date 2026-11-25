@@ -8,6 +8,7 @@ export interface Sample {
   nextSongId: number
   lyricsSongId: number
   artist: string
+  discogsArtistId?: number
   album: string
   year: number | null
   playlistId: number | null
@@ -73,6 +74,7 @@ export const ENDPOINTS: Endpoint[] = [
   { name: 'Version', group: 'On every start, for the admin', path: () => '/api/version', budget: { p95Ms: 50 } },
 
   { name: 'Album detail', group: 'Browse', path: (s) => `/api/albums/detail?artist=${q(s.artist)}&album=${q(s.album)}${s.year ? `&year=${s.year}` : ''}`, budget: { p95Ms: 150 } },
+  { name: 'Discogs artist releases', group: 'Browse', path: s => s.discogsArtistId ? `/api/catalog/discogs/artists/${s.discogsArtistId}/releases?page=1` : null },
   // Reads the artist's catalog listing from Deezer (cached for a few minutes), so the first call is a
   // network round trip: on the offline perf stack it measures the catalog-link and ownership half.
   { name: 'Artist discography', group: 'Browse', path: (s) => `/api/artists/discography?artist=${q(s.artist)}`, budget: { p95Ms: 1500 } },

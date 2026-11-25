@@ -11,6 +11,7 @@ function key(value: string): string {
     .replace(/\s*([/,])\s*/g, '$1');
 }
 
+const broad = new Set(taxonomy.genres);
 const vocabulary = new Map<string, string>();
 for (const name of [...taxonomy.genres, ...taxonomy.styles]) vocabulary.set(key(name), name);
 for (const [alias, canonical] of Object.entries(taxonomy.aliases)) {
@@ -29,7 +30,7 @@ export function normalizeDiscogsGenres(raw?: string | null): string[] {
       for (let end = Math.min(start + maxParts, parts.length); end > start; end -= 2) {
         const canonical = vocabulary.get(key(parts.slice(start, end).join('')));
         if (!canonical) continue;
-        result.add(canonical);
+        if (!broad.has(canonical)) result.add(canonical);
         start = end - 1;
         break;
       }

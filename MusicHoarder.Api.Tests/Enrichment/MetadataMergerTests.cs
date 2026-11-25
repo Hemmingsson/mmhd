@@ -234,12 +234,12 @@ public class MetadataMergerTests
         var changes = Merge(
             song,
             Winner(artist: "A", title: "T",
-                genre: "Hip Hop; Rap", releaseDate: "2019-03-15", originalReleaseDate: "2018",
+                genre: "Hip Hop; Boom Bap", releaseDate: "2019-03-15", originalReleaseDate: "2018",
                 label: "Def Jam", catalogNumber: "CAT-1", upc: "00602577", composer: "J. Doe",
                 copyright: "© 2019 Def Jam", artistSort: "Artist, The", albumArtistSort: "Artist, The"),
             confidence: 0.92, providers: 1);
 
-        Assert.Equal("Hip Hop", song.Genre);
+        Assert.Equal("Boom Bap", song.Genre);
         Assert.Equal("2019-03-15", song.ReleaseDate);
         Assert.Equal("2018", song.OriginalReleaseDate);
         Assert.Equal("Def Jam", song.Label);

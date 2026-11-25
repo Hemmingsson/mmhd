@@ -43,18 +43,18 @@
 </script>
 
 <div class="h-full overflow-y-auto">
-  <PageToolbarV2 title="Genres & styles" />
+  <PageToolbarV2 title="Styles" />
   <section class="mx-auto max-w-5xl space-y-5 px-4 pt-2 pb-16 md:px-7">
     {#if songsStore.isLoading && !index.counts.length}<p>Loading the library…</p>
     {:else if songsStore.error && !index.counts.length}<button
         onclick={() => songsStore.revalidate()}>Retry loading the library</button
       >
-    {:else if !index.counts.length}<p>No Discogs genres or styles found in your library.</p>
+    {:else if !index.counts.length}<p>No Discogs styles found in your library.</p>
     {:else}
       <input
         type="search"
-        placeholder="Find a genre or style"
-        aria-label="Find a genre or style"
+        placeholder="Find a style"
+        aria-label="Find a style"
         bind:value={query}
       />
       {#if selected.length}
@@ -67,7 +67,7 @@
           <a href={href([])}>Clear</a>
         </div>
       {/if}
-      <div class="chips choices" aria-label="Choose genres and styles">
+      <div class="chips choices" aria-label="Choose styles">
         {#each visibleTags as [tag, count] (tag)}
           <a
             class="chip"

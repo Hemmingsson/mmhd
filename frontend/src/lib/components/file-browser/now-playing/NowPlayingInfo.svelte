@@ -544,7 +544,7 @@
     { label: 'Year', value: album.year != null ? String(album.year) : '—' },
     ...present('Release date', song.releaseDate ? formatReleaseDate(song.releaseDate) : null),
     {
-      label: 'Genres & styles',
+      label: 'Styles',
       value: normalizeDiscogsGenres(song.genre ?? album.genre).join('; ') || '—'
     },
     ...present('Composer', songDetail?.composer)

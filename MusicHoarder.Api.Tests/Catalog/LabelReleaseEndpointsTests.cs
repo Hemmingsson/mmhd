@@ -9,6 +9,19 @@ namespace MusicHoarder.Api.Tests.Catalog;
 public class LabelReleaseEndpointsTests
 {
     [Fact]
+    public async Task ArtistMasterUsesConcreteEditionForAcquisition()
+    {
+        await using var db = CatalogTestKit.NewContext();
+        var client = new FakeDiscogsClient();
+        client.ArtistReleases[45] = [new(new(1, 1, 100, 2), [
+            new(17, "master", "An album", MainRelease: 23), new(17, "release", "An unrelated single")])];
+        var result = await CatalogEndpoints.ListDiscogsArtistReleases(45, 1, client, db, default);
+        var page = Assert.IsType<DiscogsPage<CatalogDiscographyItemDto>>(((IValueHttpResult)result).Value);
+        Assert.Equal(23, page.Items[0].EditionDiscogsId);
+        Assert.Equal(17, page.Items[1].EditionDiscogsId);
+    }
+
+    [Fact]
     public async Task LabelPageIncludesUncachedEditionsAndUserScopedOwnership()
     {
         await using var db = CatalogTestKit.NewContext(CatalogTestKit.OwnerA);

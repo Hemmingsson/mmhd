@@ -30,6 +30,7 @@ public static class CatalogEndpoints
         group.MapGet("/artists/{id:int}", GetArtist);
         group.MapGet("/labels", ListLabels);
         group.MapGet("/labels/{id:int}", GetLabel);
+        group.MapGet("/discogs/artists/{id:long:min(1)}/releases", ListDiscogsArtistReleases);
         group.MapGet("/discogs/labels/{id:long:min(1)}/releases", ListDiscogsLabelReleases);
         group.MapPost("/discogs/releases/{id:long:min(1)}/resolve", ResolveDiscogsRelease);
         group.MapPost("/discogs/releases/queue", QueueDiscogsReleases);
@@ -67,6 +68,41 @@ public static class CatalogEndpoints
     {
         var dto = await catalog.GetLabelAsync(id, ct);
         return dto is null ? Results.NotFound() : Results.Ok(dto);
+    }
+
+    internal static async Task<IResult> ListDiscogsArtistReleases(long id, int page, IDiscogsClient client, MusicHoarderDbContext db, CancellationToken ct)
+    {
+        if (page < 1) return Results.BadRequest();
+        DiscogsPage<DiscogsArtistReleaseEntry>? result;
+        try
+        {
+            result = await client.GetArtistReleasesAsync(id, page, 100, ct);
+        }
+        catch (Exception ex) when (ex is DiscogsApiException or ProviderRateLimitedException)
+        {
+            return Results.StatusCode(StatusCodes.Status503ServiceUnavailable);
+        }
+        if (result == null) return Results.NotFound();
+        var releaseIds = result.Items.Select(e => e.Type == "master" ? e.MainRelease : e.Id).OfType<long>().ToArray();
+        var masterIds = result.Items.Where(e => e.Type == "master").Select(e => e.Id).ToArray();
+        var local = await db.CatalogReleases.Where(r => releaseIds.Contains(r.DiscogsId))
+            .ToDictionaryAsync(r => r.DiscogsId, r => (int?)r.Id, ct);
+        var masters = await db.CatalogMasters.Where(m => masterIds.Contains(m.DiscogsId))
+            .ToDictionaryAsync(m => m.DiscogsId, m => (int?)m.Id, ct);
+        var owned = await db.Songs.Where(s => s.DeletedAtUtc == null &&
+            (releaseIds.Contains(s.DiscogsReleaseId ?? 0) || masterIds.Contains(s.DiscogsMasterId ?? 0)))
+            .Select(s => new { s.DiscogsReleaseId, s.DiscogsMasterId }).Distinct().ToListAsync(ct);
+        var editionsOwned = owned.Select(s => s.DiscogsReleaseId).ToHashSet();
+        var mastersOwned = owned.Select(s => s.DiscogsMasterId).ToHashSet();
+        var items = result.Items.Select(e =>
+        {
+            var master = e.Type == "master";
+            var edition = master ? e.MainRelease : e.Id;
+            return new CatalogDiscographyItemDto(master ? "master" : "release", master ? masters.GetValueOrDefault(e.Id) : null,
+                local.GetValueOrDefault(edition ?? 0), e.Id, e.Title ?? "Untitled", e.Artist, e.Year, e.Role, e.Format,
+                e.Label, null, e.Thumb, (edition.HasValue && editionsOwned.Contains(edition)) || (master && mastersOwned.Contains(e.Id)), edition);
+        }).ToArray();
+        return Results.Ok(new DiscogsPage<CatalogDiscographyItemDto>(result.Pagination, items));
     }
 
     internal static async Task<IResult> ListDiscogsLabelReleases(long id, int page, IDiscogsClient client, MusicHoarderDbContext db, CancellationToken ct)

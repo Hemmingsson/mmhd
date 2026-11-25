@@ -17,13 +17,30 @@ public sealed class CatalogImageDownloader(
     IOptionsMonitor<DiscogsOptions> options,
     ILogger<CatalogImageDownloader> logger) : ICatalogImageDownloader
 {
+    private static readonly SemaphoreSlim DownloadGate = new(1);
+
     public async Task<int> DownloadPendingAsync(int maxImages, CancellationToken ct = default)
     {
-        if (!options.CurrentValue.DownloadImages || maxImages <= 0)
+        await DownloadGate.WaitAsync(ct);
+        try
+        {
+            return await DownloadBatchAsync(maxImages, ct);
+        }
+        finally
+        {
+            DownloadGate.Release();
+        }
+    }
+
+    private async Task<int> DownloadBatchAsync(int maxImages, CancellationToken ct)
+    {
+        if (!options.CurrentValue.Enabled || !client.IsEnabled || !options.CurrentValue.DownloadImages || maxImages <= 0)
             return 0;
 
+        var retryBefore = time.GetUtcNow().UtcDateTime.AddHours(-1);
         var pending = await db.CatalogImages
-            .Where(i => i.Status == CatalogImageStatus.Remote)
+            .Where(i => i.Status == CatalogImageStatus.Remote ||
+                (i.Status == CatalogImageStatus.Failed && (i.DownloadedAtUtc == null || i.DownloadedAtUtc <= retryBefore)))
             .OrderBy(i => i.SeenAtUtc)
             .ThenBy(i => i.Id)
             .Take(maxImages)
@@ -47,6 +64,11 @@ public sealed class CatalogImageDownloader(
             {
                 // The rate-limited image stays Remote for a later pass; keep what this pass finished.
                 await db.SaveChangesAsync(ct);
+                throw;
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                await db.SaveChangesAsync(CancellationToken.None);
                 throw;
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
@@ -79,9 +101,16 @@ public sealed class CatalogImageDownloader(
         var absolute = Path.Combine(root, relative);
         Directory.CreateDirectory(Path.GetDirectoryName(absolute)!);
 
-        var temp = absolute + ".tmp";
-        await File.WriteAllBytesAsync(temp, bytes.Content, ct);
-        File.Move(temp, absolute, overwrite: true);
+        var temp = absolute + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        try
+        {
+            await File.WriteAllBytesAsync(temp, bytes.Content, ct);
+            File.Move(temp, absolute, overwrite: true);
+        }
+        finally
+        {
+            File.Delete(temp);
+        }
 
         image.Checksum = checksum;
         image.LocalPath = relative.Replace('\\', '/');

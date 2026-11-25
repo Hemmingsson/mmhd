@@ -1,3 +1,4 @@
+import type { CatalogImageDto } from '#lib/catalog/types.ts';
 import { API_PREFIX } from '#lib/library-requests.ts';
 
 export interface ProfileLink {
@@ -15,6 +16,10 @@ export interface LibraryProfile {
   groups: ProfileLink[];
   variations: string[];
   links: string[];
+  catalogId?: number | null;
+  images?: CatalogImageDto[];
+  members?: ProfileLink[];
+  sublabels?: ProfileLink[];
   discogsId: number | null;
   discogsUrl: string | null;
 }

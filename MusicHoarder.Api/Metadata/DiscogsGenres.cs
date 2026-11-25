@@ -56,7 +56,7 @@ internal static partial class DiscogsGenres
                 {
                     if (!Vocabulary.TryGetValue(Key(string.Join("", parts, start, end - start)), out var term))
                         continue;
-                    if (!result.Contains(term)) result.Add(term);
+                    if (!IsBroadGenre(term) && !result.Contains(term)) result.Add(term);
                     start = end - 1;
                     break;
                 }

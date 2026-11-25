@@ -86,8 +86,8 @@ public class ListeningStatsCalculatorTests
     [Fact]
     public void Top_lists_are_capped()
     {
-        string[] genres = ["House", "Ambient", "Jungle", "Techno", "Disco", "Rock", "Jazz", "Pop",
-            "Latin", "Classical", "Reggae", "Blues", "Electronic"];
+        string[] genres = ["House", "Ambient", "Jungle", "Techno", "Disco", "Deep House", "Acid Jazz", "Synth-pop",
+            "Trance", "Dub", "Dub Techno", "IDM", "Experimental"];
         var events = Enumerable.Range(1, 40)
             .Select(i => Play(i, Now.AddHours(-i), artist: $"Artist {i}", album: $"Album {i}", genre: genres[i % genres.Length]))
             .ToList();
@@ -115,11 +115,11 @@ public class ListeningStatsCalculatorTests
     {
         var day = Now.AddDays(-1);
         var stats = Compute([
-            Play(1, day, genre: "Hip Hop; Rap / Techno"),
-            Play(2, day.AddHours(1), genre: "rap"),
+            Play(1, day, genre: "Hip Hop; DNB / Drum n Bass / Techno"),
+            Play(2, day.AddHours(1), genre: "DNB"),
         ]);
 
-        Assert.Equal(("Hip Hop", 2), (stats.TopGenres[0].Name, stats.TopGenres[0].Streams));
+        Assert.Equal(("Drum n Bass", 2), (stats.TopGenres[0].Name, stats.TopGenres[0].Streams));
         Assert.Equal("Techno", stats.TopGenres[1].Name);
     }
 

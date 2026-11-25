@@ -5,7 +5,7 @@ import taxonomy from './discogs-taxonomy.json';
 describe('Discogs library tags', () => {
   it('recognizes each term from the pinned release vocabulary without splitting it', () => {
     for (const name of [...taxonomy.genres, ...taxonomy.styles]) {
-      expect(normalizeDiscogsGenres(name)).toEqual([name]);
+      expect(normalizeDiscogsGenres(name)).toEqual(taxonomy.genres.includes(name) ? [] : [name]);
     }
   });
 
@@ -17,7 +17,7 @@ describe('Discogs library tags', () => {
     ).toEqual(['Ambient', 'Experimental', 'Jungle', 'Lo-Fi', 'Techno', 'Drum n Bass']);
     expect(
       normalizeDiscogsGenres('RNB / Swing;Funk/Soul, Folk, World, & Country;Funk;Soul')
-    ).toEqual(['RnB/Swing', 'Funk / Soul', 'Folk, World, & Country', 'Funk', 'Soul']);
+    ).toEqual(['RnB/Swing', 'Funk', 'Soul']);
     expect(normalizeDiscogsGenres('Baller; analog jam; House.png')).toEqual([]);
     expect(normalizeDiscogsGenres(null)).toEqual([]);
   });
@@ -25,7 +25,7 @@ describe('Discogs library tags', () => {
   it('accepts reviewed source aliases and omits ambiguous model guesses', () => {
     expect(
       normalizeDiscogsGenres('Boombap / Detroit Techno; Avant-Garde, East Coast Hip Hop')
-    ).toEqual(['Boom Bap', 'Techno', 'Avantgarde', 'Hip Hop']);
+    ).toEqual(['Boom Bap', 'Techno', 'Avantgarde']);
     expect(normalizeDiscogsGenres('swedish house; House')).toEqual(['House']);
     expect(normalizeDiscogsGenres('Dance / Afro House / Chill Out')).toEqual([]);
   });

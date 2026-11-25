@@ -81,7 +81,7 @@ public sealed record CatalogArtistDetailDto(
 public sealed record CatalogDiscographyItemDto(
     string Kind, int? MasterId, int? ReleaseId, long DiscogsId, string Title, string? ArtistDisplay,
     int? Year, string? Role, string? Format, string? Label, string? CatalogNumber, string? ThumbnailUrl,
-    bool Owned);
+    bool Owned, long? EditionDiscogsId = null);
 
 public sealed record CatalogLabelCardDto(
     int Id, long DiscogsId, string Name, string FetchState, string? ThumbnailUrl, int ReleaseCount);

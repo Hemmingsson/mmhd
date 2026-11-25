@@ -353,11 +353,16 @@ export function parseDiscogsRef(
   return null;
 }
 
-export function labelEditions(id: number, page: number, signal: AbortSignal) {
+export function discogsEditions(
+  id: number,
+  page: number,
+  signal: AbortSignal,
+  kind: 'artist' | 'label'
+) {
   return requestJson<{
     pagination: { pages: number; items: number };
     items: CatalogDiscographyItemDto[];
-  }>(`${BASE}/discogs/labels/${id}/releases?page=${page}`, { signal });
+  }>(`${BASE}/discogs/${kind}s/${id}/releases?page=${page}`, { signal });
 }
 
 export function resolveDiscogsRelease(id: number) {

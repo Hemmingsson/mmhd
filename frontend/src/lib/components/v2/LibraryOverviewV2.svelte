@@ -150,7 +150,7 @@
   };
   const genresRow = {
     href: '/genres',
-    label: 'Genres & styles',
+    label: 'Styles',
     icon: AudioLines,
     count: undefined
   };

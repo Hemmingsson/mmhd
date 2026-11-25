@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using System.Text.Json;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using MusicHoarder.Api.Discogs;
@@ -8,8 +9,7 @@ using MusicHoarder.Api.Persistence;
 namespace MusicHoarder.Api.Catalog.Ingestion;
 
 /// <summary>
-/// Ensures catalog resources are present and fresh. Listing fetches page at 100/page, capped at 20
-/// pages (≤20 listing requests + 1 document request per Ensure* with listing).
+/// Refreshes catalog documents and resumes interrupted listings from persisted pages.
 /// </summary>
 public sealed class CatalogFetcher(
     IDiscogsClient client,
@@ -20,12 +20,13 @@ public sealed class CatalogFetcher(
     ILogger<CatalogFetcher> logger) : ICatalogFetcher
 {
     public const int ListingPageSize = 100;
-    public const int MaxListingPages = 20;
+    private static readonly SemaphoreSlim[] ListingLocks = Enumerable.Range(0, 64).Select(_ => new SemaphoreSlim(1)).ToArray();
 
     public async Task<CatalogArtist?> EnsureArtistAsync(long discogsId, bool withDiscography, bool force = false, CancellationToken ct = default)
     {
         var existing = await db.CatalogArtists.FirstOrDefaultAsync(a => a.DiscogsId == discogsId, ct);
-        if (!force && IsFresh(existing) && (!withDiscography || existing!.DiscographyFetchedAtUtc.HasValue))
+        if (!force && IsFresh(existing) && (!withDiscography || existing!.DiscographyFetchedAtUtc.HasValue
+            && !await db.CatalogListingPages.AnyAsync(p => p.Kind == "Artist" && p.DiscogsId == discogsId, ct)))
             return existing;
 
         if (!client.IsEnabled || !options.CurrentValue.Enabled)
@@ -52,8 +53,9 @@ public sealed class CatalogFetcher(
 
         if (withDiscography)
         {
-            var (entries, complete) = await PageArtistReleasesAsync(discogsId, ct);
-            await ingestor.UpsertArtistDiscographyAsync(artist.Id, entries, complete, ct);
+            await PageAllAsync(
+                discogsId, "Artist", (page, token) => client.GetArtistReleasesAsync(discogsId, page, ListingPageSize, token),
+                (items, complete) => ingestor.UpsertArtistDiscographyAsync(artist.Id, items, complete, ct), ct);
         }
 
         return artist;
@@ -62,7 +64,8 @@ public sealed class CatalogFetcher(
     public async Task<CatalogLabel?> EnsureLabelAsync(long discogsId, bool withReleases, bool force = false, CancellationToken ct = default)
     {
         var existing = await db.CatalogLabels.FirstOrDefaultAsync(l => l.DiscogsId == discogsId, ct);
-        if (!force && IsFresh(existing) && (!withReleases || existing!.ReleasesFetchedAtUtc.HasValue))
+        if (!force && IsFresh(existing) && (!withReleases || existing!.ReleasesFetchedAtUtc.HasValue
+            && !await db.CatalogListingPages.AnyAsync(p => p.Kind == "Label" && p.DiscogsId == discogsId, ct)))
             return existing;
 
         if (!client.IsEnabled || !options.CurrentValue.Enabled)
@@ -89,8 +92,9 @@ public sealed class CatalogFetcher(
 
         if (withReleases)
         {
-            var (entries, complete) = await PageLabelReleasesAsync(discogsId, ct);
-            await ingestor.UpsertLabelReleasesAsync(label.Id, entries, complete, ct);
+            await PageAllAsync(
+                discogsId, "Label", (page, token) => client.GetLabelReleasesAsync(discogsId, page, ListingPageSize, token),
+                (items, complete) => ingestor.UpsertLabelReleasesAsync(label.Id, items, complete, ct), ct);
         }
 
         return label;
@@ -99,7 +103,8 @@ public sealed class CatalogFetcher(
     public async Task<CatalogMaster?> EnsureMasterAsync(long discogsId, bool withVersions, bool force = false, CancellationToken ct = default)
     {
         var existing = await db.CatalogMasters.FirstOrDefaultAsync(m => m.DiscogsId == discogsId, ct);
-        if (!force && IsFresh(existing) && (!withVersions || existing!.VersionsFetchedAtUtc.HasValue))
+        if (!force && IsFresh(existing) && (!withVersions || existing!.VersionsFetchedAtUtc.HasValue
+            && !await db.CatalogListingPages.AnyAsync(p => p.Kind == "Master" && p.DiscogsId == discogsId, ct)))
             return existing;
 
         if (!client.IsEnabled || !options.CurrentValue.Enabled)
@@ -126,8 +131,10 @@ public sealed class CatalogFetcher(
 
         if (withVersions)
         {
-            var (versions, complete) = await PageMasterVersionsAsync(discogsId, ct);
-            await ingestor.UpsertMasterVersionsAsync(master.Id, versions, complete, ct);
+            await PageAllAsync(
+                discogsId, "Master",
+                (page, token) => client.GetMasterVersionsAsync(discogsId, page, ListingPageSize, ct: token),
+                (items, complete) => ingestor.UpsertMasterVersionsAsync(master.Id, items, complete, ct), ct);
         }
 
         return master;
@@ -175,69 +182,58 @@ public sealed class CatalogFetcher(
         return refresh > time.GetUtcNow().UtcDateTime;
     }
 
-    private async Task<(List<DiscogsArtistReleaseEntry> Entries, bool Complete)> PageArtistReleasesAsync(long artistId, CancellationToken ct)
+    private async Task PageAllAsync<T>(
+        long discogsId, string kind, Func<int, CancellationToken, Task<DiscogsPage<T>?>> fetchPage,
+        Func<List<T>, bool, Task<int>> apply, CancellationToken ct)
     {
-        var all = new List<DiscogsArtistReleaseEntry>();
-        var complete = true;
-        for (var page = 1; page <= MaxListingPages; page++)
+        var gate = ListingLocks[(uint)HashCode.Combine(kind, discogsId) % ListingLocks.Length];
+        await gate.WaitAsync(ct);
+        try
         {
-            var result = await client.GetArtistReleasesAsync(artistId, page, ListingPageSize, ct);
-            if (result is null) break;
-            all.AddRange(result.Items);
-            if (page >= result.Pagination.Pages) return (all, true);
-            if (page == MaxListingPages)
+            var saved = await db.CatalogListingPages.Where(p => p.Kind == kind && p.DiscogsId == discogsId)
+                .OrderBy(p => p.Page).ToListAsync(ct);
+            if (saved.Count > 0 && saved[0].FetchedAtUtc < time.GetUtcNow().UtcDateTime.AddDays(-1))
             {
-                complete = false;
-                logger.LogWarning(
-                    "Artist {ArtistId} discography capped at {Pages} pages ({Count} entries; ~{Requests} listing requests)",
-                    artistId, MaxListingPages, all.Count, MaxListingPages);
+                db.RemoveRange(saved);
+                await db.SaveChangesAsync(ct);
+                saved.Clear();
+            }
+
+            var all = new List<T>();
+            for (var page = 1; ; page++)
+            {
+                DiscogsPage<T>? result;
+                if (page <= saved.Count)
+                    result = JsonSerializer.Deserialize<DiscogsPage<T>>(saved[page - 1].Payload, DiscogsJson.Options);
+                else
+                {
+                    result = await fetchPage(page, ct);
+                    if (result != null && page < result.Pagination.Pages)
+                    {
+                        var checkpoint = new CatalogListingPage { Kind = kind, DiscogsId = discogsId, Page = page,
+                            FetchedAtUtc = time.GetUtcNow().UtcDateTime, Payload = JsonSerializer.Serialize(result, DiscogsJson.Options) };
+                        db.Add(checkpoint);
+                        await db.SaveChangesAsync(ct);
+                        saved.Add(checkpoint);
+                    }
+                }
+                if (result == null)
+                {
+                    logger.LogWarning("Incomplete {Kind} {DiscogsId} listing at page {Page}", kind, discogsId, page);
+                    await apply(all, false);
+                    return;
+                }
+                all.AddRange(result.Items);
+                if (page < result.Pagination.Pages) continue;
+                await apply(all, true);
+                db.RemoveRange(saved);
+                await db.SaveChangesAsync(ct);
+                return;
             }
         }
-
-        return (all, complete);
-    }
-
-    private async Task<(List<DiscogsLabelReleaseEntry> Entries, bool Complete)> PageLabelReleasesAsync(long labelId, CancellationToken ct)
-    {
-        var all = new List<DiscogsLabelReleaseEntry>();
-        var complete = true;
-        for (var page = 1; page <= MaxListingPages; page++)
+        finally
         {
-            var result = await client.GetLabelReleasesAsync(labelId, page, ListingPageSize, ct);
-            if (result is null) break;
-            all.AddRange(result.Items);
-            if (page >= result.Pagination.Pages) return (all, true);
-            if (page == MaxListingPages)
-            {
-                complete = false;
-                logger.LogWarning(
-                    "Label {LabelId} releases capped at {Pages} pages ({Count} entries; ~{Requests} listing requests)",
-                    labelId, MaxListingPages, all.Count, MaxListingPages);
-            }
+            gate.Release();
         }
-
-        return (all, complete);
-    }
-
-    private async Task<(List<DiscogsMasterVersion> Versions, bool Complete)> PageMasterVersionsAsync(long masterId, CancellationToken ct)
-    {
-        var all = new List<DiscogsMasterVersion>();
-        var complete = true;
-        for (var page = 1; page <= MaxListingPages; page++)
-        {
-            var result = await client.GetMasterVersionsAsync(masterId, page, ListingPageSize, ct: ct);
-            if (result is null) break;
-            all.AddRange(result.Items);
-            if (page >= result.Pagination.Pages) return (all, true);
-            if (page == MaxListingPages)
-            {
-                complete = false;
-                logger.LogWarning(
-                    "Master {MasterId} versions capped at {Pages} pages ({Count} entries; ~{Requests} listing requests)",
-                    masterId, MaxListingPages, all.Count, MaxListingPages);
-            }
-        }
-
-        return (all, complete);
     }
 }

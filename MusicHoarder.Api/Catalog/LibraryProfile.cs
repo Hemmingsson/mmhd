@@ -3,6 +3,7 @@ using System.Text.Json;
 using System.Text.RegularExpressions;
 using Microsoft.EntityFrameworkCore;
 using MusicHoarder.Api.Discogs;
+using MusicHoarder.Api.Catalog.Query;
 using MusicHoarder.Api.Persistence;
 using MusicHoarder.Api.Enrichment;
 using Microsoft.Extensions.Caching.Memory;
@@ -13,7 +14,9 @@ internal sealed record ProfileLink(string Name, string Url);
 internal sealed record LibraryProfile(
     string Name, string? Profile, string? Country, string? RealName, string? Image,
     ProfileLink? Parent, IReadOnlyList<ProfileLink> Aliases, IReadOnlyList<ProfileLink> Groups,
-    IReadOnlyList<string> Variations, IReadOnlyList<string> Links, string? DiscogsUrl, long? DiscogsId = null);
+    IReadOnlyList<string> Variations, IReadOnlyList<string> Links, string? DiscogsUrl, long? DiscogsId = null,
+    int? CatalogId = null, IReadOnlyList<CatalogImageDto>? Images = null,
+    IReadOnlyList<ProfileLink>? Members = null, IReadOnlyList<ProfileLink>? Sublabels = null);
 
 internal static partial class LibraryProfiles
 {
@@ -58,6 +61,19 @@ internal static partial class LibraryProfiles
     private static ProfileLink[] Artists(IReadOnlyList<DiscogsArtistRef>? refs) =>
         (refs ?? []).Where(a => a.Id > 0 && !string.IsNullOrWhiteSpace(a.Name)).DistinctBy(a => a.Id)
             .Select(a => new ProfileLink(a.Name!, $"https://www.discogs.com/artist/{a.Id}")).ToArray();
+
+    private static async Task<LibraryProfile> WithCatalogImagesAsync(LibraryProfile profile, CatalogEntityKind kind,
+        MusicHoarderDbContext db, CancellationToken ct)
+    {
+        var id = kind == CatalogEntityKind.Artist
+            ? await db.CatalogArtists.Where(a => a.DiscogsId == profile.DiscogsId).Select(a => (int?)a.Id).SingleOrDefaultAsync(ct)
+            : await db.CatalogLabels.Where(l => l.DiscogsId == profile.DiscogsId).Select(l => (int?)l.Id).SingleOrDefaultAsync(ct);
+        if (!id.HasValue) return profile;
+        var images = await db.CatalogImages.AsNoTracking()
+            .Where(i => i.EntityKind == kind && i.EntityId == id && i.Status != CatalogImageStatus.Retired)
+            .OrderBy(i => i.Sequence).ToListAsync(ct);
+        return profile with { CatalogId = id, Images = images.Select(CatalogDtoMapper.MapImage).ToArray() };
+    }
 
     internal static long? UniqueExactId(DiscogsPage<DiscogsSearchResult> page, string kind, string name)
     {
@@ -135,24 +151,33 @@ internal static partial class LibraryProfiles
                     catch (ProviderRateLimitedException) { }
                     catch (OperationCanceledException) when (!ct.IsCancellationRequested) { }
                 }
-                return Results.Ok(fallback with {
+                return Results.Ok(await WithCatalogImagesAsync(fallback with {
                     DiscogsId = id, Country = country,
                     Profile = label.Profile ?? fallback.Profile,
                     Image = Portrait(label.Images),
                     Parent = label.ParentLabel is { Id: > 0, Name: {} parent } p
                         ? new(parent, $"https://www.discogs.com/label/{p.Id}") : null,
+                    Sublabels = (label.Sublabels ?? []).Where(l => l.Id > 0 && !string.IsNullOrWhiteSpace(l.Name))
+                        .DistinctBy(l => l.Id).Select(l => new ProfileLink(l.Name!, $"https://www.discogs.com/label/{l.Id}")).ToArray(),
                     Links = (label.Urls ?? []).Select(Web).OfType<string>().Distinct().ToArray(),
                     DiscogsUrl = $"https://www.discogs.com/label/{id}"
-                });
+                }, CatalogEntityKind.Label, db, ct));
             }
-            var artist = snapshot == null ? (await discogs.GetArtistAsync(id.Value, ct))?.Value :
-                JsonSerializer.Deserialize<DiscogsArtist>(snapshot, DiscogsJson.Options);
-            return artist == null ? Results.NoContent() : Results.Ok(fallback with {
+            DiscogsArtist? artist;
+            if (snapshot == null)
+            {
+                var document = await discogs.GetArtistAsync(id.Value, ct);
+                if (document == null) return Results.Ok(fallback);
+                await ingestor.UpsertArtistAsync(document, ct);
+                artist = document.Value;
+            }
+            else artist = JsonSerializer.Deserialize<DiscogsArtist>(snapshot, DiscogsJson.Options);
+            return artist == null ? Results.NoContent() : Results.Ok(await WithCatalogImagesAsync(fallback with {
                 Profile = artist.Profile, Image = Portrait(artist.Images), RealName = artist.Realname,
-                Aliases = Artists(artist.Aliases), Groups = Artists(artist.Groups), Variations = artist.Namevariations ?? [],
+                Aliases = Artists(artist.Aliases), Groups = Artists(artist.Groups), Members = Artists(artist.Members), Variations = artist.Namevariations ?? [],
                 Links = (artist.Urls ?? []).Select(Web).OfType<string>().Distinct().ToArray(),
                 DiscogsUrl = $"https://www.discogs.com/artist/{id}"
-            });
+            }, CatalogEntityKind.Artist, db, ct));
         }
         catch (Exception ex) when (ex is DiscogsApiException or ProviderRateLimitedException)
         {

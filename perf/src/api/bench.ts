@@ -159,6 +159,8 @@ async function pickSample(target: Target): Promise<{ sample: Sample; songs: numb
   const first = album[0]!
   const lyrics = built.find((r) => r.syncedLyrics || r.lyricsStatus === 'Fetched' || r.lyricsStatus === 1) ?? first
 
+  const artists = await fetch(`${target.apiBase}/api/catalog/artists?pageSize=1`, { headers: target.headers })
+  const catalog = artists.ok ? await artists.json() as { items: { discogsId: number }[] } : null
   let playlistId: number | null = null
   const playlists = await fetch(`${target.apiBase}/api/playlists`, { headers: target.headers })
   if (playlists.ok) {
@@ -177,6 +179,7 @@ async function pickSample(target: Target): Promise<{ sample: Sample; songs: numb
       album: String(first.album),
       year: (first.year as number | null) ?? null,
       playlistId,
+      discogsArtistId: catalog?.items[0]?.discogsId,
       albumSongIds: built.slice(0, 40).map((r) => r.id as number),
     },
   }

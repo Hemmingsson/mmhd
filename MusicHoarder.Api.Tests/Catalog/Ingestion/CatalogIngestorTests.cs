@@ -200,6 +200,8 @@ public class CatalogIngestorTests
         var doc = CatalogIngestionTestKit.Document<DiscogsArtist>("artist-45-aphex-twin.json");
         var artist = await ingestor.UpsertArtistAsync(doc);
 
+        await ingestor.UpsertArtistAsync(new(doc.Value with { Images = null }, doc.RawJson + "  "));
+        Assert.DoesNotContain(db.CatalogImages, image => image.Status == CatalogImageStatus.Retired);
         var slim = doc.Value with { Images = [doc.Value.Images![0]] };
         var slimDoc = new DiscogsDocument<DiscogsArtist>(slim, doc.RawJson + " ");
         await ingestor.UpsertArtistAsync(slimDoc);

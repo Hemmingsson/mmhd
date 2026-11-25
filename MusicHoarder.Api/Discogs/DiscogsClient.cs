@@ -230,7 +230,7 @@ public sealed class DiscogsClient : IDiscogsClient
     {
         // Cache provider listings only; ownership is joined for the current user by the endpoint.
         var cacheKey = $"discogs:page:{relativePath}";
-        var cacheMinutes = resourceTag == "label_releases" ? _options.CurrentValue.CacheMinutes : 0;
+        var cacheMinutes = resourceTag is "label_releases" or "artist_releases" ? _options.CurrentValue.CacheMinutes : 0;
         if (cacheMinutes > 0 && _cache.TryGetValue(cacheKey, out DiscogsPage<T>? cached) && cached is not null)
             return cached;
 

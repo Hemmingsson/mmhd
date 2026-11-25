@@ -10,8 +10,6 @@ namespace MusicHoarder.Api.Catalog.Query;
 /// </summary>
 public sealed class CatalogQueryService(MusicHoarderDbContext db) : ICatalogQueryService
 {
-    private const int DiscographyCap = 500;
-    private const int VersionsCap = 200;
     private const int FacetTop = 50;
 
     /// <summary>~2–3 queries: count + page + owned-release counts for page.</summary>
@@ -95,7 +93,6 @@ public sealed class CatalogQueryService(MusicHoarderDbContext db) : ICatalogQuer
             .Where(e => e.OwnerKind == CatalogDiscographyOwner.Artist && e.OwnerId == id)
             .OrderBy(e => e.Master != null ? e.Master.Year : e.Release != null ? e.Release.Year : int.MaxValue)
             .ThenBy(e => e.Sequence)
-            .Take(DiscographyCap)
             .ToListAsync(ct);
 
         var discographyTotal = await db.CatalogDiscographyEntries.AsNoTracking()
@@ -251,7 +248,6 @@ public sealed class CatalogQueryService(MusicHoarderDbContext db) : ICatalogQuer
             .Where(e => e.OwnerKind == CatalogDiscographyOwner.Label && e.OwnerId == id)
             .OrderBy(e => e.Release != null ? e.Release.Year : e.Master != null ? e.Master.Year : int.MaxValue)
             .ThenBy(e => e.Sequence)
-            .Take(DiscographyCap)
             .ToListAsync(ct);
         var releaseTotal = await db.CatalogDiscographyEntries.AsNoTracking()
             .CountAsync(e => e.OwnerKind == CatalogDiscographyOwner.Label && e.OwnerId == id, ct);
@@ -329,7 +325,6 @@ public sealed class CatalogQueryService(MusicHoarderDbContext db) : ICatalogQuer
         var versionTotal = await versionsQuery.CountAsync(ct);
         var versions = await versionsQuery
             .OrderByDescending(r => r.Year).ThenBy(r => r.Id)
-            .Take(VersionsCap)
             .ToListAsync(ct);
 
         var versionIds = versions.Select(v => v.Id).ToList();

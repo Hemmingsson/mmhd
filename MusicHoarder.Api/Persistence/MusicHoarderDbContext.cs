@@ -173,6 +173,7 @@ public class MusicHoarderDbContext : DbContext
     public DbSet<Session> Sessions { get; set; } = null!;
     public DbSet<MagicLinkToken> MagicLinkTokens { get; set; } = null!;
     public DbSet<WebAuthnCredential> WebAuthnCredentials { get; set; } = null!;
+    public DbSet<CatalogListingPage> CatalogListingPages => Set<CatalogListingPage>();
     public DbSet<CatalogArtist> CatalogArtists { get; set; } = null!;
     public DbSet<CatalogArtistNameVariation> CatalogArtistNameVariations { get; set; } = null!;
     public DbSet<CatalogArtistRelation> CatalogArtistRelations { get; set; } = null!;

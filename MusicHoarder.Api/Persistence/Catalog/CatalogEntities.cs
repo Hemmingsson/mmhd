@@ -602,3 +602,14 @@ public class CatalogRawSnapshot
 
     public DateTime FetchedAtUtc { get; set; }
 }
+
+/// <summary>Completed pages of an interrupted listing refresh, discarded once reconciled.</summary>
+[Microsoft.EntityFrameworkCore.PrimaryKey(nameof(Kind), nameof(DiscogsId), nameof(Page))]
+public sealed class CatalogListingPage
+{
+    public required string Kind { get; set; }
+    public long DiscogsId { get; set; }
+    public int Page { get; set; }
+    public DateTime FetchedAtUtc { get; set; }
+    public required string Payload { get; set; }
+}

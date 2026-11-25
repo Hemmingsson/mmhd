@@ -1,12 +1,18 @@
 <script lang="ts">
+  import CatalogImageGallery from '#lib/catalog/components/CatalogImageGallery.svelte';
   import {
     countryName,
     fetchLibraryProfile,
     profileParts,
     type ProfileLink
   } from '#lib/library/library-profile.ts';
-  let { kind, name }: { kind: 'artist' | 'label'; name: string } = $props();
-  const profile = $derived(fetchLibraryProfile(kind, name));
+  let {
+    kind,
+    name,
+    lookup
+  }: { lookup?: ReturnType<typeof fetchLibraryProfile>; kind: 'artist' | 'label'; name: string } =
+    $props();
+  const profile = $derived(lookup ?? fetchLibraryProfile(kind, name));
   function linkName(url: string) {
     return new URL(url).hostname.replace(/^www\./, '');
   }
@@ -29,7 +35,11 @@
 {:then data}
   {#if data}
     <section aria-label="{kind} profile" class="profile">
-      {#if data.image}
+      {#if data.images?.length}
+        <div class="w-40">
+          {#key data.catalogId}<CatalogImageGallery images={data.images} />{/key}
+        </div>
+      {:else if data.image}
         <a class="portrait" href={data.image} target="_blank" rel="noreferrer">
           <img
             src={data.image}
@@ -61,6 +71,7 @@
         {@render related('Parent label', data.parent ? [data.parent] : [])}
         {@render related('Aliases', data.aliases)}
         {@render related('In groups', data.groups)}
+        {@render related('Members', data.members ?? [])}
         {#if data.variations.length}<div>
             <dt>Name variations</dt>
             <dd>{data.variations.join(', ')}</dd>

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import CatalogImageGallery from '#lib/catalog/components/CatalogImageGallery.svelte';
   import { SvelteMap } from 'svelte/reactivity';
   import { page } from '$app/state';
   import { isAdmin } from '#lib/auth/capabilities.ts';
@@ -77,7 +78,10 @@
 
 {#snippet heading(name: string, data: LibraryProfile | null)}
   <header>
-    {#if data?.image}<img class="logo" src={data.image} alt={name + ' logo'} />{/if}
+    {#if data?.images?.length}<div class="w-40 shrink-0">
+        {#key data.catalogId}<CatalogImageGallery images={data.images} />{/key}
+      </div>
+    {:else if data?.image}<img class="logo" src={data.image} alt={name + ' logo'} />{/if}
     <div>
       <h1>{name}</h1>
       {#if data?.country}<p>{countryName(data.country)}</p>{/if}
@@ -89,6 +93,10 @@
               >{:else}{part.text}{/if}{/each}
         </p>{/if}
       {#if data?.parent}<p>Parent label · <a href={data.parent.url}>{data.parent.name}</a></p>{/if}
+      {#if data?.sublabels?.length}<p>
+          Sublabels · {#each data.sublabels as child, i (child.url)}{#if i},
+            {/if}<a href={child.url}>{child.name}</a>{/each}
+        </p>{/if}
       {#if data}<div class="links">
           {#if data.discogsUrl}<a href={data.discogsUrl} target="_blank" rel="noreferrer"
               >Discogs ↗</a

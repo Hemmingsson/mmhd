@@ -926,48 +926,47 @@ public sealed partial class CatalogIngestor(
     private async Task ReplaceImagesAsync(
         CatalogEntityKind kind, int entityId, IReadOnlyList<DiscogsImage>? images, DateTime now, CancellationToken ct)
     {
+        // A response without an image manifest cannot establish that a saved image was removed.
+        if (images is null) return;
         var existing = await db.CatalogImages.Where(i => i.EntityKind == kind && i.EntityId == entityId).ToListAsync(ct);
         var byKey = existing.ToDictionary(i => CatalogKeys.StableImageKey(i.SourceUrl), StringComparer.Ordinal);
         var seen = new HashSet<string>(StringComparer.Ordinal);
         var sequence = 0;
 
-        if (images is not null)
+        foreach (var image in images)
         {
-            foreach (var image in images)
-            {
-                var source = NullIfBlank(image.Uri) ?? NullIfBlank(image.ResourceUrl);
-                if (source is null) continue;
-                var key = CatalogKeys.StableImageKey(source);
-                if (key.Length == 0 || !seen.Add(key)) continue;
+            var source = NullIfBlank(image.Uri) ?? NullIfBlank(image.ResourceUrl) ?? NullIfBlank(image.Uri150);
+            if (source is null) continue;
+            var key = CatalogKeys.StableImageKey(source);
+            if (key.Length == 0 || !seen.Add(key)) continue;
 
-                if (byKey.TryGetValue(key, out var row))
+            if (byKey.TryGetValue(key, out var row))
+            {
+                row.Sequence = sequence++;
+                row.Type = string.IsNullOrWhiteSpace(image.Type) ? "secondary" : image.Type!;
+                row.SourceUrl = source;
+                row.ThumbnailUrl = NullIfBlank(image.Uri150);
+                row.Width = image.Width;
+                row.Height = image.Height;
+                row.SeenAtUtc = now;
+                if (row.Status == CatalogImageStatus.Retired)
+                    row.Status = CatalogImageStatus.Remote;
+            }
+            else
+            {
+                db.CatalogImages.Add(new CatalogImage
                 {
-                    row.Sequence = sequence++;
-                    row.Type = string.IsNullOrWhiteSpace(image.Type) ? "secondary" : image.Type!;
-                    row.SourceUrl = source;
-                    row.ThumbnailUrl = NullIfBlank(image.Uri150);
-                    row.Width = image.Width;
-                    row.Height = image.Height;
-                    row.SeenAtUtc = now;
-                    if (row.Status == CatalogImageStatus.Retired)
-                        row.Status = CatalogImageStatus.Remote;
-                }
-                else
-                {
-                    db.CatalogImages.Add(new CatalogImage
-                    {
-                        EntityKind = kind,
-                        EntityId = entityId,
-                        Sequence = sequence++,
-                        Type = string.IsNullOrWhiteSpace(image.Type) ? "secondary" : image.Type!,
-                        SourceUrl = source,
-                        ThumbnailUrl = NullIfBlank(image.Uri150),
-                        Width = image.Width,
-                        Height = image.Height,
-                        Status = CatalogImageStatus.Remote,
-                        SeenAtUtc = now,
-                    });
-                }
+                    EntityKind = kind,
+                    EntityId = entityId,
+                    Sequence = sequence++,
+                    Type = string.IsNullOrWhiteSpace(image.Type) ? "secondary" : image.Type!,
+                    SourceUrl = source,
+                    ThumbnailUrl = NullIfBlank(image.Uri150),
+                    Width = image.Width,
+                    Height = image.Height,
+                    Status = CatalogImageStatus.Remote,
+                    SeenAtUtc = now,
+                });
             }
         }
 

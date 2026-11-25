@@ -242,7 +242,7 @@ public class AlbumProjectionTests
                 upc: "602527549293", releaseDate: "2010-11-22", musicBrainzReleaseId: "mbid-1"),
             Song(id: 3, genre: "Rap / Ambient, Jungle", label: "Def Jam", musicBrainzReleaseId: "mbid-2")).Single();
 
-        Assert.Equal("Hip Hop; Ambient; Jungle", album.Genre);
+        Assert.Equal("Ambient; Jungle", album.Genre);
         Assert.Equal("Roc-A-Fella", album.Label);
         Assert.Equal("B0014695-02", album.CatalogNumber);
         Assert.Equal("602527549293", album.Upc);

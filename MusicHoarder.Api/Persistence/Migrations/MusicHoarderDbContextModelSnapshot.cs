@@ -16,7 +16,7 @@ partial class MusicHoarderDbContextModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261125200734_AddProviderTags";
+    public override string LastMigrationId => "20261125202016_ResumeDiscogsListings";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -1238,6 +1238,29 @@ partial class MusicHoarderDbContextModelSnapshot : ModelSnapshot
                     .IsUnique();
 
                 b.ToTable("CatalogLabelSublabels");
+            });
+
+        modelBuilder.Entity("MusicHoarder.Api.Persistence.CatalogListingPage", b =>
+            {
+                b.Property<string>("Kind")
+                    .HasColumnType("text");
+
+                b.Property<long>("DiscogsId")
+                    .HasColumnType("bigint");
+
+                b.Property<int>("Page")
+                    .HasColumnType("integer");
+
+                b.Property<DateTime>("FetchedAtUtc")
+                    .HasColumnType("timestamp with time zone");
+
+                b.Property<string>("Payload")
+                    .IsRequired()
+                    .HasColumnType("text");
+
+                b.HasKey("Kind", "DiscogsId", "Page");
+
+                b.ToTable("CatalogListingPages");
             });
 
         modelBuilder.Entity("MusicHoarder.Api.Persistence.CatalogMaster", b =>

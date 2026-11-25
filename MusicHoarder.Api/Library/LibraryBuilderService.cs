@@ -106,7 +106,7 @@ public class TagLibLibraryTagWriter(DiscogsGenreLookup? discogs = null) : ILibra
         // Discogs genres land in the file only — never mutate song.Genre (that would persist to the DB).
         tag.Genres = release is not null && !compilation && !release.Compilation
             ? DiscogsGenres.Tags(song.Genre)
-                .Concat(release.Genres.Concat(release.Styles).SelectMany(DiscogsGenres.Tags))
+                .Concat(release.Styles.SelectMany(DiscogsGenres.Tags))
                 .Distinct(StringComparer.OrdinalIgnoreCase)
                 .ToArray()
             : DiscogsGenres.Tags(song.Genre);

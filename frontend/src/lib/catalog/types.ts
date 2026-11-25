@@ -116,6 +116,7 @@ export type CatalogArtistDetailDto = {
 
 /** Kind: "master" or "release". Role: Discogs listing role. */
 export type CatalogDiscographyItemDto = {
+  editionDiscogsId?: number | null;
   kind: string;
   masterId: number | null;
   releaseId: number | null;

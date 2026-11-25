@@ -37,6 +37,8 @@
   import ArtistShelvesV2 from '#lib/components/v2/ArtistShelvesV2.svelte';
   import TrackRowMenu, { activateTrack } from '#lib/components/v2/TrackRowMenu.svelte';
   import TrackRowText from '#lib/components/v2/TrackRowText.svelte';
+  import DiscogsEditions from '#lib/catalog/components/DiscogsEditions.svelte';
+  import { fetchLibraryProfile } from '#lib/library/library-profile.ts';
   import LibraryProfileV2 from './LibraryProfileV2.svelte';
   import ArtistActionsV2 from '#lib/components/v2/ArtistActionsV2.svelte';
   import ArtistDiscographyV2 from '#lib/components/v2/ArtistDiscographyV2.svelte';
@@ -660,6 +662,18 @@
   });
 
   // The catalog side is administration (it queues downloads), so only an admin's page asks for it.
+  async function loadArtistProfile(name: string) {
+    try {
+      return await fetchLibraryProfile('artist', name);
+    } catch {
+      return null;
+    }
+  }
+  const artistProfile = $derived.by(() =>
+    isArtistView && artistName && isAdmin(page.data.user)
+      ? loadArtistProfile(artistName)
+      : Promise.resolve(null)
+  );
   const showCatalog = $derived(isArtistView && isAdmin(page.data.user));
   const artistPage = new ArtistPageState();
   $effect(() => {
@@ -1304,7 +1318,7 @@
       </div>
 
       {#if showCatalog}<div class="px-4 md:px-0">
-          <LibraryProfileV2 kind="artist" name={artistName} />
+          <LibraryProfileV2 kind="artist" name={artistName} lookup={artistProfile} />
         </div>{/if}
       {#if popularAll.length > 0 || likedArtistSongs.length > 0 || latestRelease}
         <div class="grid grid-cols-1 gap-7 lg:grid-cols-[minmax(0,1fr)_320px] lg:gap-10">
@@ -1406,7 +1420,20 @@
       {/if}
 
       {#if showCatalog}
-        <ArtistDiscographyV2 state={artistPage} hrefFor={releaseHref} {compact} />
+        {#await artistProfile then profile}
+          {#if profile?.discogsId}
+            {#key profile.discogsId}<DiscogsEditions kind="artist" id={profile.discogsId} />{/key}
+            <details>
+              <summary>Deezer discography</summary><ArtistDiscographyV2
+                state={artistPage}
+                hrefFor={releaseHref}
+                {compact}
+              />
+            </details>
+          {:else}
+            <ArtistDiscographyV2 state={artistPage} hrefFor={releaseHref} {compact} />
+          {/if}
+        {/await}
       {/if}
 
       <!-- An artist you follow but own nothing of has only the catalog to show; no empty grid. -->
