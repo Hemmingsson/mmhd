@@ -65,7 +65,7 @@
 <section aria-labelledby="artist-discography-heading" class="flex flex-col gap-2">
   <div class="flex flex-wrap items-end justify-between gap-x-3 gap-y-1 px-4 md:px-0">
     <div class="min-w-0">
-      <h2 id="artist-discography-heading" class="text-title-2 md:text-lg">Discography</h2>
+      <h2 id="artist-discography-heading" class="text-title-2 md:text-lg">Deezer discography</h2>
       {#if releases.length > 0}
         <p class="text-muted-foreground text-footnote md:text-xs">{discographySummary(releases)}</p>
       {/if}

@@ -90,7 +90,7 @@
       </dl>
     </section>
   {:else}
-    <p class="text-muted-foreground text-sm">No confirmed {kind} profile.</p>
+    <p class="text-muted-foreground text-sm">No confirmed Discogs {kind} profile.</p>
   {/if}
 {:catch}
   <p class="text-muted-foreground text-sm">Profile information is temporarily unavailable.</p>
