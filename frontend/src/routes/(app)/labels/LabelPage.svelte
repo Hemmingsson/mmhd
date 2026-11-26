@@ -186,7 +186,10 @@
         >Retry loading library</button
       >{:else}<p>No releases in your library have this label.</p>{/if}
     {#await profile then data}
-      {#if data?.discogsId}{#key data.discogsId}<DiscogsEditions id={data.discogsId} />{/key}
+      {#if data?.discogsId}{#key data.discogsId}<DiscogsEditions
+            id={data.discogsId}
+            listenContext
+          />{/key}
       {:else if isAdmin(page.data.user)}<p>No confirmed Discogs label.</p>{/if}
     {:catch}
       <!-- The profile section above owns the retry action. -->

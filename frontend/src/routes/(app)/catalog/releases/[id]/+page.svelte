@@ -1,5 +1,6 @@
 <script lang="ts">
   import { page } from '$app/state';
+  import { isAdmin } from '#lib/auth/capabilities.ts';
   import { ExternalLink } from '@lucide/svelte';
   import { acquireCatalogRelease, fetchCatalogRelease } from '#lib/catalog/api.ts';
   import CatalogAvailabilityPanel from '#lib/catalog/components/CatalogAvailabilityPanel.svelte';
@@ -27,10 +28,18 @@
   import PageToolbarV2 from '#lib/components/v2/PageToolbarV2.svelte';
   import { motionFly } from '#lib/motion.ts';
   import { tabMemory } from '#lib/stores/tab-memory.svelte.ts';
+  import { listenReleaseBackTarget } from '#lib/catalog/listen-release-navigation.ts';
   import { cubicOut } from 'svelte/easing';
   import { fly } from 'svelte/transition';
 
   const mobile = new IsMobile();
+  const listenContext = $derived(page.url.pathname.startsWith('/library/releases/'));
+  const backTarget = $derived(
+    listenContext
+      ? listenReleaseBackTarget(page.url.searchParams.get('from'))
+      : { label: 'Catalog', href: '/catalog?tab=releases' }
+  );
+  const libraryCanReadCatalog = $derived(isAdmin(page.data.user));
   const id = $derived(Number(page.params.id));
   let providerEditionId = $state<string | null>(null);
   let selectedTrackSequences = $state<Set<number>>(new Set());
@@ -80,7 +89,11 @@
     }
   }
   const detailPromise = $derived(
-    Number.isFinite(id) ? fetchCatalogRelease(id) : Promise.reject(new Error('Invalid release id'))
+    !listenContext || libraryCanReadCatalog
+      ? Number.isFinite(id)
+        ? fetchCatalogRelease(id)
+        : Promise.reject(new Error('Invalid release id'))
+      : Promise.reject(new Error('Release browsing is only available to administrators.'))
   );
 
   function remember(detail: CatalogReleaseDetailDto) {
@@ -92,12 +105,7 @@
 <div class="bg-background-grouped flex min-h-0 flex-1 flex-col">
   <ScrollArea class="min-h-0 flex-1">
     {#await detailPromise}
-      <PageToolbarV2
-        title="Release"
-        meta="Loading…"
-        back={{ label: 'Catalog', href: '/catalog?tab=releases' }}
-        grouped
-      />
+      <PageToolbarV2 title="Release" meta="Loading…" back={backTarget} grouped />
       <div class="mx-auto flex w-full max-w-3xl flex-col gap-4 px-4 pb-10 md:px-7" aria-busy="true">
         <Skeleton class="aspect-square max-w-xs rounded-xl" />
         <Skeleton class="h-4 w-2/3" />
@@ -113,7 +121,7 @@
         meta={[detail.artistDisplay, catalogYearLabel(detail.year), detail.country]
           .filter((x) => x && x !== '—')
           .join(' · ')}
-        back={{ label: 'Catalog', href: '/catalog?tab=releases' }}
+        back={backTarget}
         grouped
       />
       <div class="mx-auto flex w-full max-w-3xl flex-col gap-8 px-4 pb-10 md:px-7">
@@ -410,17 +418,13 @@
         {/if}
       </div>
     {:catch err}
-      <PageToolbarV2
-        title="Release"
-        back={{ label: 'Catalog', href: '/catalog?tab=releases' }}
-        grouped
-      />
+      <PageToolbarV2 title="Release" back={backTarget} grouped />
       <div class="mx-auto flex w-full max-w-3xl flex-col gap-3 px-4 py-10 md:px-7" role="alert">
         <p class="text-destructive-text text-subheadline md:text-sm">
           {err instanceof Error ? err.message : 'Failed to load release'}
         </p>
-        <Button variant="gray" class="w-fit rounded-full" href="/catalog?tab=releases"
-          >Back to catalog</Button
+        <Button variant="gray" class="w-fit rounded-full" href={backTarget.href}
+          >Back to {backTarget.label}</Button
         >
       </div>
     {/await}

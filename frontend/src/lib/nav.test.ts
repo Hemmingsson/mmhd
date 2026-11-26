@@ -40,6 +40,8 @@ const APP_ROUTES: [path: string, group: NavGroupId][] = [
   ['/history', 'manage'],
   ['/inbox', 'inbox'],
   ['/library', 'listen'],
+  ['/library/releases/81', 'listen'],
+  ['/library/releases/discogs/38968949', 'listen'],
   ['/manage', 'manage'],
   ['/overview', 'listen'],
   ['/performance', 'manage'],
@@ -664,6 +666,7 @@ describe('surfaceFor', () => {
       '/stats',
       '/history',
       '/history?category=lyrics',
+      '/library/releases/81',
       '/shares',
       '/shares?link=3',
       '/track/42'

@@ -22,7 +22,7 @@
 <ArtistDiscographyV2 {state} {hrefFor} {compact} />
 {#await profile then data}
   {#if data?.discogsId}
-    {#key data.discogsId}<DiscogsEditions kind="artist" id={data.discogsId} />{/key}
+    {#key data.discogsId}<DiscogsEditions kind="artist" id={data.discogsId} listenContext />{/key}
   {/if}
 {:catch}
   <!-- The discography remains usable when the optional profile is unavailable. -->

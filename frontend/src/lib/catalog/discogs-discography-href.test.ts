@@ -57,4 +57,26 @@ describe('discogsDiscographyItemHref', () => {
       )
     ).toBe('/catalog/discogs/masters/565');
   });
+
+  it('keeps an unowned release in Listen and carries its Discogs identity and label back path', () => {
+    expect(
+      discogsDiscographyItemHref(
+        item({ kind: 'release', discogsId: 38968949, title: 'Colombiance' }),
+        { context: 'listen', returnTo: '/labels?name=Studio%20Barnhus' }
+      )
+    ).toBe(
+      '/library/releases/discogs/38968949?source=discogs&sourceId=38968949&from=%2Flabels%3Fname%3DStudio%2520Barnhus'
+    );
+  });
+
+  it('opens a resolved release in Listen while retaining provider identity', () => {
+    expect(
+      discogsDiscographyItemHref(
+        item({ kind: 'release', discogsId: 38968949, releaseId: 81, title: 'Colombiance' }),
+        { context: 'listen', returnTo: '/labels?name=Studio%20Barnhus' }
+      )
+    ).toBe(
+      '/library/releases/81?source=discogs&sourceId=38968949&from=%2Flabels%3Fname%3DStudio%2520Barnhus'
+    );
+  });
 });

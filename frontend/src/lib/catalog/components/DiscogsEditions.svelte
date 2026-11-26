@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { page as appPage } from '$app/state';
   import { SvelteMap, SvelteSet } from 'svelte/reactivity';
   import { onMount, untrack } from 'svelte';
   import { discogsEditions, queueDiscogsReleases } from '#lib/catalog/api.ts';
@@ -20,8 +21,14 @@
   let {
     id,
     kind = 'label',
-    cached = []
-  }: { id: number; kind?: 'artist' | 'label'; cached?: LabelEdition[] } = $props();
+    cached = [],
+    listenContext = false
+  }: {
+    id: number;
+    kind?: 'artist' | 'label';
+    cached?: LabelEdition[];
+    listenContext?: boolean;
+  } = $props();
   let entries = $state<LabelEdition[]>(untrack(() => cached));
   let page = 1;
   let pages = $state(1);
@@ -161,7 +168,16 @@
       )}
     >
       <div class="min-w-0 flex-1">
-        <CatalogReleaseCard item={row} href={discogsDiscographyItemHref(row)} class="min-w-0" />
+        <CatalogReleaseCard
+          item={row}
+          href={discogsDiscographyItemHref(
+            row,
+            listenContext
+              ? { context: 'listen', returnTo: `${appPage.url.pathname}${appPage.url.search}` }
+              : undefined
+          )}
+          class="min-w-0"
+        />
         {#if kind === 'label' && row.artistDisplay}
           <p class="text-muted-foreground text-footnote -mt-1 px-2 pb-2 md:text-xs">
             Artist · <CatalogArtistNameLink name={row.artistDisplay} />

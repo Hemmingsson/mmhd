@@ -892,6 +892,7 @@ const GROUPED_PAGES: readonly string[] = [
   '/stats',
   '/history',
   '/catalog',
+  '/library/releases',
   '/shares',
   '/reports'
 ];
