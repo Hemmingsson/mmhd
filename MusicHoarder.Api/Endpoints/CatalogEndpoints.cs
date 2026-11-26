@@ -4,7 +4,9 @@ using Microsoft.Extensions.Options;
 using MusicHoarder.Api.Auth;
 using MusicHoarder.Api.Auth.EndpointFilters;
 using MusicHoarder.Api.Catalog;
+using MusicHoarder.Api.Catalog.Joint;
 using MusicHoarder.Api.Catalog.Query;
+using MusicHoarder.Api.Spotify;
 using MusicHoarder.Api.Options;
 using MusicHoarder.Api.Jobs;
 using MusicHoarder.Api.Artists;
@@ -37,6 +39,8 @@ public static class CatalogEndpoints
         group.MapPost("/discogs/artists/{id:long:min(1)}/resolve", ResolveDiscogsArtist);
         group.MapPost("/discogs/labels/{id:long:min(1)}/resolve", ResolveDiscogsLabel);
         group.MapPost("/discogs/releases/queue", QueueDiscogsReleases);
+        group.MapGet("/joint/artist", GetJointArtistSection);
+        group.MapPost("/joint/spotify/queue", QueueSpotifyAlbum);
         group.MapGet("/masters", ListMasters);
         group.MapGet("/masters/{id:int}", GetMaster);
         group.MapGet("/releases", ListReleases);
@@ -245,6 +249,70 @@ public static class CatalogEndpoints
         }
         return Results.Ok(new { queued, capped = results.Sum(r => r.Capped),
             skippedReleases = ids.Length - results.Count, jobStarted = started, results });
+    }
+
+    /// <summary>
+    /// One provider's section of the joint artist page. Each source is its own request, so a provider that
+    /// is down is one failed section and never takes the others with it.
+    /// </summary>
+    internal static async Task<IResult> GetJointArtistSection(
+        [FromQuery] string? source, [FromQuery] string? name, CatalogJointArtistService joint, CancellationToken ct)
+    {
+        if (!JointSources.IsKnown(source) || string.IsNullOrWhiteSpace(name))
+            return Results.BadRequest(new { message = "source (spotify|deezer) and name are required" });
+        return Results.Ok(await joint.BuildAsync(source!, name.Trim(), ct));
+    }
+
+    public sealed record QueueSpotifyAlbumRequest(string Artist, IReadOnlyList<string> AlbumIds, string? Kind);
+
+    /// <summary>"Get" for a Spotify album listed on the joint page: its tracklist is queued like any release.</summary>
+    internal static async Task<IResult> QueueSpotifyAlbum(
+        QueueSpotifyAlbumRequest body, ISpotifyCatalogSearchService spotify, ISpotifyAppCredentialsProvider credentials,
+        ArtistReleaseQueuer queuer, ICurrentUserAccessor user, JobManager jobs,
+        IOptions<MusicEnricherOptions> options, CancellationToken ct)
+    {
+        if (!options.Value.EnableWishlistDownloads)
+            return Results.Conflict(new { message = "Downloads are off on this server." });
+        if (!options.Value.EnableSpotifyApiProvider)
+            return Results.Conflict(new { message = "Spotify is disabled on this server." });
+        if (string.IsNullOrWhiteSpace(body.Artist) || body.AlbumIds is not { Count: > 0 })
+            return Results.BadRequest(new { message = "artist and albumIds are required" });
+        var (clientId, clientSecret) = await credentials.ResolveAsync(ct);
+        if (string.IsNullOrWhiteSpace(clientId) || string.IsNullOrWhiteSpace(clientSecret))
+            return Results.Conflict(new { message = "Spotify is not configured." });
+
+        // The edition with the most tracks wins, as for Deezer editions.
+        SpotifyAlbumDetail? best = null;
+        try
+        {
+            foreach (var id in body.AlbumIds.Where(i => !string.IsNullOrWhiteSpace(i)).Distinct().Take(5))
+            {
+                var detail = await spotify.GetAlbumAsync(clientId, clientSecret, id, ct);
+                if (detail is not null && (best is null || detail.Tracks.Count > best.Tracks.Count)) best = detail;
+            }
+        }
+        catch (Exception ex) when (ex is ProviderRateLimitedException or HttpRequestException or OperationCanceledException)
+        {
+            if (ct.IsCancellationRequested) throw;
+            return Results.Json(new { message = "Spotify could not be read right now." }, statusCode: StatusCodes.Status503ServiceUnavailable);
+        }
+        if (best is null || best.Tracks.Count == 0 || string.IsNullOrWhiteSpace(best.Name))
+            return Results.NotFound(new { message = "Spotify did not return this album's tracklist." });
+
+        // Spotify track ids are not Deezer ids, so the tracks carry none.
+        var tracks = best.Tracks.Select(t => new DeezerAlbumTrackItem(t.DiscNumber, t.TrackNumber, t.Title, t.DurationMs, null)).ToList();
+        var asDetail = new DeezerAlbumDetail(best.Id, best.Name, best.Artist, best.Year, best.ImageUrl, tracks);
+        var budget = Math.Max(1, options.Value.ArtistRequestMaxTracks);
+        var kind = ArtistDiscography.KindOf(body.Kind);
+        var result = await queuer.QueueTracklistAsync(user.UserId, body.Artist.Trim(), asDetail,
+            EnrichmentProvider.SpotifyAPI, kind, WishlistItemOrigin.ArtistRequest, budget, true, ct);
+        var queued = result.Queued + result.Requeued;
+        var started = queued > 0 && jobs.TryStartJob(JobType.Download, out _, out _);
+        return Results.Ok(new
+        {
+            queued, capped = result.Capped, alreadyOwned = result.AlreadyOwned,
+            alreadyQueued = result.AlreadyQueued, jobStarted = started, title = result.Title, error = result.Error,
+        });
     }
 
     internal static async Task<IResult> ListMasters(

@@ -25,6 +25,11 @@ public interface ISpotifyCatalogSearchService
     /// verify the match instead of trusting result order.</summary>
     Task<IReadOnlyList<SpotifyAlbumCandidate>> SearchAlbumCandidatesAsync(string clientId, string clientSecret, string artist, string album, CancellationToken ct = default);
 
+    /// <summary>Albums whose search hit names <paramref name="artist"/> (<c>GET /v1/search?type=album&amp;q=artist:…</c>).
+    /// A search is not a discography: callers must verify the credited artists. Returns null when Spotify could not be read.</summary>
+    Task<IReadOnlyList<SpotifyArtistAlbum>?> SearchArtistAlbumsAsync(string clientId, string clientSecret, string artist, CancellationToken ct = default) =>
+        Task.FromResult<IReadOnlyList<SpotifyArtistAlbum>?>([]);
+
     /// <summary>Artist search hits with portrait URLs (<c>GET /v1/search?type=artist</c>).</summary>
     Task<IReadOnlyList<SpotifyArtistCandidate>> SearchArtistCandidatesAsync(string clientId, string clientSecret, string name, CancellationToken ct = default);
 

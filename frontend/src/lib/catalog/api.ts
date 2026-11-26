@@ -2,7 +2,7 @@
  * Typed client for `/api/catalog` and `/api/catalog/admin`.
  * Uses the same-origin proxy prefix and {@link ApiError} from the shared API client.
  */
-import { ApiError, type AcquireReleasesResult } from '#lib/api-client.ts';
+import { ApiError, type AcquireReleasesResult, type ArtistReleaseKind } from '#lib/api-client.ts';
 import { API_PREFIX } from '#lib/library-requests.ts';
 import type {
   CatalogAcquireResultDto,
@@ -19,6 +19,9 @@ import type {
   CatalogIdentityView,
   CatalogImageDto,
   CatalogIngestRequest,
+  CatalogJointSectionDto,
+  CatalogJointSource,
+  CatalogSpotifyQueueResult,
   CatalogLabelCardDto,
   CatalogLabelDetailDto,
   CatalogLibraryArtistIdDto,
@@ -397,5 +400,25 @@ export function addEditionTag(id: number, term: string): Promise<void> {
   return requestJson(`${BASE}/releases/${id}/personal-tags`, {
     method: 'PUT',
     body: JSON.stringify(term)
+  });
+}
+
+/** One provider's section of the joint artist page; each source is its own request. */
+export function fetchJointArtistSection(
+  source: CatalogJointSource,
+  name: string
+): Promise<CatalogJointSectionDto> {
+  return requestJson(`${BASE}/joint/artist${qs({ source, name })}`);
+}
+
+/** "Get" on a Spotify album of the joint page: queues its tracklist in-app. */
+export function queueSpotifyAlbum(
+  artist: string,
+  albumIds: string[],
+  kind: ArtistReleaseKind
+): Promise<CatalogSpotifyQueueResult> {
+  return requestJson(`${BASE}/joint/spotify/queue`, {
+    method: 'POST',
+    body: JSON.stringify({ artist, albumIds, kind })
   });
 }

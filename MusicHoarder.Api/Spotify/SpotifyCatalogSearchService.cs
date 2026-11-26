@@ -87,6 +87,36 @@ public sealed class SpotifyCatalogSearchService(
         return json is null ? [] : SpotifyCatalogJson.ParseAlbumCandidates(json);
     }
 
+    public async Task<IReadOnlyList<SpotifyArtistAlbum>?> SearchArtistAlbumsAsync(string clientId, string clientSecret, string artist, CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(artist)) return [];
+        var opts = options.Value;
+        var limit = Math.Clamp(opts.SpotifyApiSearchLimit, 1, 50);
+        var market = string.IsNullOrWhiteSpace(opts.SpotifyApiMarket) ? null : opts.SpotifyApiMarket.Trim();
+        var clean = artist.Trim().Replace("\"", "");
+        var cacheKey = BuildArtistAlbumsCacheKey(clean, limit, market);
+        if (cache.TryGetValue(cacheKey, out IReadOnlyList<SpotifyArtistAlbum>? cached) && cached is not null)
+            return cached;
+
+        var q = Uri.EscapeDataString($"artist:\"{clean}\"");
+        var url = $"{ApiSearchUrl}?q={q}&type=album&limit={limit}";
+        if (market is not null)
+            url += $"&market={Uri.EscapeDataString(market)}";
+
+        var json = await api.GetJsonAsync(clientId, clientSecret, url, ct);
+        if (json is null) return null;
+
+        var albums = SpotifyCatalogJson.ParseArtistAlbums(json);
+        cache.Set(
+            cacheKey,
+            albums,
+            new MemoryCacheEntryOptions
+            {
+                AbsoluteExpirationRelativeToNow = TimeSpan.FromMinutes(Math.Max(1, opts.SpotifyApiSearchCacheMinutes))
+            });
+        return albums;
+    }
+
     public async Task<IReadOnlyList<SpotifyArtistCandidate>> SearchArtistCandidatesAsync(string clientId, string clientSecret, string name, CancellationToken ct = default)
     {
         if (string.IsNullOrWhiteSpace(name)) return [];
@@ -127,5 +157,12 @@ public sealed class SpotifyCatalogSearchService(
         var raw = $"{limit}|{market ?? ""}|{query}";
         var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(raw)));
         return $"spotify_catalog_search:{hash}";
+    }
+
+    private static string BuildArtistAlbumsCacheKey(string artist, int limit, string? market)
+    {
+        var raw = $"{limit}|{market ?? ""}|{artist}";
+        var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(raw)));
+        return $"spotify_artist_albums:{hash}";
     }
 }

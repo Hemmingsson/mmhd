@@ -55,6 +55,7 @@ public static class DiscogsServiceCollectionExtensions
         services.AddScoped<ICatalogEditionQueuer, CatalogEditionQueuer>();
         services.AddScoped<ICatalogAcquisitionService, CatalogAcquisitionService>();
         services.AddScoped<CatalogTrackAcquisitionService>();
+        services.AddScoped<MusicHoarder.Api.Catalog.Joint.CatalogJointArtistService>();
         services.AddHostedService<CatalogBackfillWorker>();
         services.AddHostedService<CatalogImageWorker>();
 

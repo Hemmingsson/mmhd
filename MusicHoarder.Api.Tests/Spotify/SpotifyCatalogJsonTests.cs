@@ -21,9 +21,41 @@ public class SpotifyCatalogJsonTests
         Assert.Null(SpotifyCatalogJson.ParseTrackAlbumId(body));
         Assert.Null(SpotifyCatalogJson.ParseFirstAlbumId(body));
         Assert.Empty(SpotifyCatalogJson.ParseAlbumCandidates(body));
+        Assert.Empty(SpotifyCatalogJson.ParseArtistAlbums(body));
         Assert.Empty(SpotifyCatalogJson.ParseArtistCandidates(body));
         Assert.Null(SpotifyCatalogJson.ParseFirstTrackId(body));
         Assert.Null(SpotifyCatalogJson.ParseAlbum(body));
+    }
+
+    [Fact]
+    public void ParseArtistAlbums_ReadsArtistsTypeDateAndFirstImage()
+    {
+        const string body =
+            """
+            {
+              "albums": {
+                "items": [
+                  {"name": "Missing Id"},
+                  {
+                    "id": "al1",
+                    "name": "Discovery",
+                    "album_type": "album",
+                    "release_date": "2001-03-12",
+                    "artists": [{"name": "Daft Punk"}, {"name": "Romanthony"}],
+                    "images": [{"url": "https://img/large.jpg"}, {"url": "https://img/small.jpg"}]
+                  }
+                ]
+              }
+            }
+            """;
+
+        var album = Assert.Single(SpotifyCatalogJson.ParseArtistAlbums(body));
+        Assert.Equal("al1", album.Id);
+        Assert.Equal("Discovery", album.Name);
+        Assert.Equal(["Daft Punk", "Romanthony"], album.Artists);
+        Assert.Equal("album", album.AlbumType);
+        Assert.Equal("2001-03-12", album.ReleaseDate);
+        Assert.Equal("https://img/large.jpg", album.ImageUrl);
     }
 
     [Fact]

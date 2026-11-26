@@ -136,6 +136,30 @@ public class SpotifyCatalogSearchServiceTests
             (album.Tracks[0].DiscNumber, album.Tracks[0].TrackNumber, album.Tracks[0].Title, album.Tracks[0].DurationMs, album.Tracks[0].Id));
     }
 
+    [Fact]
+    public async Task SearchArtistAlbumsAsync_ReturnsNullOnHttpFailureWithoutCaching_AndCachesSuccess()
+    {
+        var handler = new FakeHttpHandler();
+        handler.EnqueueJsonResponse("""{"access_token":"tok","token_type":"Bearer","expires_in":3600}""");
+        handler.EnqueueStatus(HttpStatusCode.ServiceUnavailable);
+        handler.EnqueueJsonResponse(
+            """{"albums":{"items":[{"id":"s1","name":"Discovery","album_type":"album","release_date":"2001-03-12","artists":[{"name":"Daft Punk"}],"images":[{"url":"https://i/1.jpg"}]}]}}""");
+
+        using var cache = new MemoryCache(new MemoryCacheOptions());
+        var service = CreateService(handler, cache);
+
+        Assert.Null(await service.SearchArtistAlbumsAsync("cid", "sec", "Daft Punk", CancellationToken.None));
+
+        var recovered = await service.SearchArtistAlbumsAsync("cid", "sec", "Daft Punk", CancellationToken.None);
+        Assert.NotNull(recovered);
+        Assert.Equal("Discovery", Assert.Single(recovered!).Name);
+        var countAfterRecovery = handler.SendCount;
+
+        var cached = await service.SearchArtistAlbumsAsync("cid", "sec", "Daft Punk", CancellationToken.None);
+        Assert.NotNull(cached);
+        Assert.Equal(countAfterRecovery, handler.SendCount);
+    }
+
     private static SpotifyCatalogSearchService CreateService(FakeHttpHandler handler, IMemoryCache? cache = null)
     {
         cache ??= new MemoryCache(new MemoryCacheOptions());
@@ -163,6 +187,14 @@ public class SpotifyCatalogSearchServiceTests
             _responses.Enqueue(new HttpResponseMessage(HttpStatusCode.OK)
             {
                 Content = new StringContent(json, Encoding.UTF8, "application/json")
+            });
+        }
+
+        public void EnqueueStatus(HttpStatusCode status)
+        {
+            _responses.Enqueue(new HttpResponseMessage(status)
+            {
+                Content = new StringContent("", Encoding.UTF8, "application/json")
             });
         }
 

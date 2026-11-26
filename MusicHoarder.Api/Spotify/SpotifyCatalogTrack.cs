@@ -26,6 +26,15 @@ public record SpotifyCatalogTrack(
 /// <summary>An album search hit (<c>GET /v1/search?type=album</c>) carrying enough identity to verify the match.</summary>
 public record SpotifyAlbumCandidate(string Id, string? Name, string? Artist);
 
+/// <summary>One album from an artist-scoped album search, with every credited artist so the caller can prove the match.</summary>
+public record SpotifyArtistAlbum(
+    string Id,
+    string? Name,
+    IReadOnlyList<string> Artists,
+    string? AlbumType,
+    string? ReleaseDate,
+    string? ImageUrl);
+
 /// <summary>An artist search hit (<c>GET /v1/search?type=artist</c>) with its largest portrait URL.</summary>
 public record SpotifyArtistCandidate(string? Name, string? ImageUrl);
 

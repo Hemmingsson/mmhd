@@ -34,14 +34,17 @@ async function proxy(
   const isLongRunning =
     pathSegments.endsWith('/lyrics/transcribe') ||
     pathSegments.endsWith('/lyrics/translate') ||
-    (method === 'POST' && pathSegments === 'api/catalog/discogs/releases/queue') ||
+    (method === 'POST' &&
+      (pathSegments === 'api/catalog/discogs/releases/queue' ||
+        pathSegments === 'api/catalog/joint/spotify/queue')) ||
     (method === 'POST' &&
       /^api\/catalog\/discogs\/(releases|masters|artists|labels)\/\d+\/resolve$/.test(
         pathSegments
       )) ||
     (method === 'GET' &&
       (/^api\/catalog\/(artists|labels|masters|releases)\/\d+$/.test(pathSegments) ||
-        pathSegments === 'api/catalog/library-profile'));
+        pathSegments === 'api/catalog/library-profile' ||
+        pathSegments === 'api/catalog/joint/artist'));
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), isLongRunning ? 240_000 : 10_000);
 
