@@ -30,6 +30,9 @@ public class CatalogIngestorTransactionTests
         Assert.False(await verify.CatalogReleases.AnyAsync(r => r.DiscogsId == doc.Value.Id));
         Assert.False(await verify.CatalogTracks.AnyAsync());
         Assert.False(await verify.CatalogRawSnapshots.AnyAsync());
+        Assert.False(await verify.CatalogArtists.AnyAsync());
+        Assert.False(await verify.CatalogLabels.AnyAsync());
+        Assert.False(await verify.CatalogImages.AnyAsync());
     }
 
     private sealed class SimulatedSaveFailure() : Exception("simulated save failure");
