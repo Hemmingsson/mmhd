@@ -419,6 +419,26 @@ public class SpotifyApiServiceTests
     }
 
     [Fact]
+    public async Task GetPlaylists_ResumesAfterPageTwoRateLimitWithoutPublishingPartialResult()
+    {
+        await using var db = CreateDb();
+        SeedConnectedSettings(db);
+        var handler = new PlaylistResumeHandler();
+        var options = CreateSpotifyOptions(0);
+        var service = CreateService(db, handler, coordinator: new SpotifyRequestCoordinator(options, TimeProvider.System), enricherOptions: options);
+
+        await Assert.ThrowsAsync<SpotifyRateLimitException>(() => service.GetPlaylistsAsync());
+        await Task.Delay(TimeSpan.FromMilliseconds(150));
+
+        var complete = await service.GetPlaylistsAsync();
+
+        Assert.Equal(new[] { "first", "second" }, complete.Items.Select(item => item.SpotifyId));
+        Assert.Equal(4, handler.ApiRequests.Count);
+        Assert.Equal(2, handler.ApiRequests.Count(request => request.Contains("?limit=50", StringComparison.Ordinal)));
+        Assert.Equal(2, handler.ApiRequests.Count(request => request.Contains("offset=50", StringComparison.Ordinal)));
+    }
+
+    [Fact]
     public async Task GetPlaylists_WhenNotConnected_ThrowsSpotifyNotConnectedException()
     {
         await using var db = CreateDb();
@@ -664,7 +684,8 @@ public class SpotifyApiServiceTests
         HttpMessageHandler? apiHandler = null,
         HttpMessageHandler? oauthHandler = null,
         SpotifyRequestCoordinator? coordinator = null,
-        TimeProvider? timeProvider = null)
+        TimeProvider? timeProvider = null,
+        IOptions<MusicEnricherOptions>? enricherOptions = null)
     {
         var scopeFactory = new SpotifyScopeFactory(db);
         var oauthHttpClient = new HttpClient(oauthHandler ?? new FakeHttpHandler(HttpStatusCode.OK, "{}"));
@@ -676,7 +697,7 @@ public class SpotifyApiServiceTests
         var apiHttpClient = new HttpClient(apiHandler ?? new FakeHttpHandler(HttpStatusCode.OK, "{}"));
         var cache = new MemoryCache(new MemoryCacheOptions());
         var logger = NullLogger<SpotifyApiService>.Instance;
-        var enricherOpts = Microsoft.Extensions.Options.Options.Create(new MusicEnricherOptions
+        var enricherOpts = enricherOptions ?? Microsoft.Extensions.Options.Options.Create(new MusicEnricherOptions
         {
             SourceDirectory = "/s",
             DestinationDirectory = "/d",
@@ -698,6 +719,28 @@ public class SpotifyApiServiceTests
             {
                 Content = new StringContent(responseBody, System.Text.Encoding.UTF8, "application/json"),
             });
+        }
+    }
+
+    private sealed class PlaylistResumeHandler : HttpMessageHandler
+    {
+        public List<string> ApiRequests { get; } = [];
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            var url = request.RequestUri!.ToString();
+            ApiRequests.Add(url);
+            var count = ApiRequests.Count;
+            if (url.Contains("offset=50", StringComparison.Ordinal) && count == 2)
+            {
+                var limited = new HttpResponseMessage(HttpStatusCode.TooManyRequests);
+                limited.Headers.RetryAfter = new System.Net.Http.Headers.RetryConditionHeaderValue(TimeSpan.FromMilliseconds(100));
+                limited.Content = new StringContent("{}");
+                return Task.FromResult(limited);
+            }
+            var body = url.Contains("offset=50", StringComparison.Ordinal)
+                ? """{"items":[{"id":"second","name":"Second","items":{"total":1}}],"next":null,"total":2}"""
+                : """{"items":[{"id":"first","name":"First","items":{"total":1}}],"next":"https://api.spotify.com/v1/me/playlists?offset=50&limit=50","total":2}""";
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(body) });
         }
     }
 

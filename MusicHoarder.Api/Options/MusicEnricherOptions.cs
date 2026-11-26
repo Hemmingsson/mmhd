@@ -179,9 +179,9 @@ public class MusicEnricherOptions
     /// </summary>
     public bool EnableTrackerProvider { get; set; } = true;
 
-    /// <summary>Conservative Spotify Web API requests-per-second pacing shared by catalog and account OAuth calls.</summary>
+    /// <summary>Conservative Spotify Web API requests-per-second pacing shared by catalog and account OAuth calls. One request per second is a cautious starting point, not a verified quota limit.</summary>
     [Range(1, 20)]
-    public int SpotifyApiRequestsPerSecond { get; set; } = 4;
+    public int SpotifyApiRequestsPerSecond { get; set; } = 1;
 
     /// <summary>
     /// Longest Spotify <c>Retry-After</c> (seconds) a request waits out in place before retrying.

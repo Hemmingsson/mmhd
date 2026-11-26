@@ -29,6 +29,11 @@ public class SpotifyApiService(
     private const string BaseUrl = "https://api.spotify.com/v1";
     private static readonly TimeSpan PlaylistsCacheTtl = TimeSpan.FromSeconds(60);
     private const int MaxRetries = 3;
+    private const int MaxPlaylistProgressEntries = 32;
+    private const int MaxResumablePlaylists = 5_000;
+    private readonly object playlistGateLock = new();
+    private readonly Dictionary<string, PlaylistReadGate> playlistGates = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, PlaylistProgress> playlistProgress = new(StringComparer.Ordinal);
 
     public async Task<string?> GetAccountRevisionAsync(CancellationToken ct = default)
     {
@@ -71,37 +76,129 @@ public class SpotifyApiService(
     public async Task<SpotifyPlaylistsResponse> GetPlaylistsAsync(CancellationToken ct = default)
     {
         var accountRevision = await GetAccountRevisionAsync(ct);
-        var playlistsCacheKey = $"spotify_playlists:{ownerLookup.OwnerUserId:N}:{accountRevision ?? "disconnected"}";
+        var ownerId = ownerLookup.OwnerUserId;
+        var playlistsCacheKey = $"spotify_playlists:{ownerId:N}:{accountRevision ?? "disconnected"}";
         if (cache.TryGetValue(playlistsCacheKey, out SpotifyPlaylistsResponse? cached) && cached is not null)
         {
             await EnsureAccountRevisionAsync(accountRevision, ct);
             return cached;
         }
 
-        var allPlaylists = new List<SpotifyPlaylistItem>();
-        string? nextUrl = $"{BaseUrl}/me/playlists?limit=50";
-
-        while (nextUrl is not null)
+        var progressKey = $"{ownerId:N}:{accountRevision ?? "disconnected"}";
+        var gate = RetainPlaylistGate(progressKey);
+        var entered = false;
+        try
         {
-            var json = await SendAuthenticatedRequestAsync(nextUrl, ct);
-            using var doc = JsonDocument.Parse(json);
-            var root = doc.RootElement;
+            await gate.Semaphore.WaitAsync(ct);
+            entered = true;
+            await EnsureAccountRevisionAsync(accountRevision, ct);
+            if (cache.TryGetValue(playlistsCacheKey, out cached) && cached is not null) return cached;
 
-            foreach (var item in root.GetProperty("items").EnumerateArray())
+            playlistProgress.TryGetValue(progressKey, out var progress);
+            var items = progress?.Items.ToList() ?? [];
+            var nextUrl = progress?.NextUrl ?? $"{BaseUrl}/me/playlists?limit=50";
+            var pages = 0;
+            if (progress is not null)
             {
-                allPlaylists.Add(ParsePlaylist(item));
+                var first = await FetchPlaylistPageAsync($"{BaseUrl}/me/playlists?limit=50", ct);
+                if (first.Total != progress.Total || !first.Items.Select(x => x.SpotifyId).SequenceEqual(progress.FirstPageIds, StringComparer.Ordinal))
+                {
+                    items.Clear();
+                    nextUrl = $"{BaseUrl}/me/playlists?limit=50";
+                    progress = null;
+                }
             }
 
-            nextUrl = root.GetProperty("next").ValueKind == JsonValueKind.String
-                ? root.GetProperty("next").GetString()
-                : null;
-        }
+            try
+            {
+                while (nextUrl is not null)
+                {
+                    var page = await FetchPlaylistPageAsync(nextUrl, ct);
+                    items.AddRange(page.Items);
+                    pages++;
+                    nextUrl = page.NextUrl;
+                    if (nextUrl is not null)
+                    {
+                        var firstIds = progress?.FirstPageIds ?? (pages == 1 ? page.Items.Select(x => x.SpotifyId).ToArray() : []);
+                        var total = progress?.Total ?? page.Total;
+                        if (items.Count <= MaxResumablePlaylists)
+                        {
+                            playlistProgress[progressKey] = new PlaylistProgress(items.ToArray(), nextUrl, firstIds, total);
+                            while (playlistProgress.Count > MaxPlaylistProgressEntries)
+                            {
+                                var oldest = playlistProgress.Keys.First(key => key != progressKey);
+                                playlistProgress.Remove(oldest);
+                            }
+                            progress = playlistProgress[progressKey];
+                        }
+                        else
+                        {
+                            playlistProgress.Remove(progressKey);
+                            progress = null;
+                        }
+                    }
+                    if (pages > 200) throw new InvalidOperationException("Spotify playlist pagination exceeded 200 pages.");
+                }
+            }
+            catch (SpotifyRateLimitException)
+            {
+                await EnsureAccountRevisionAsync(accountRevision, ct);
+                throw;
+            }
 
-        await EnsureAccountRevisionAsync(accountRevision, ct);
-        var response = new SpotifyPlaylistsResponse(allPlaylists);
-        cache.Set(playlistsCacheKey, response, PlaylistsCacheTtl);
-        return response;
+            await EnsureAccountRevisionAsync(accountRevision, ct);
+            var response = new SpotifyPlaylistsResponse(items);
+            playlistProgress.Remove(progressKey);
+            cache.Set(playlistsCacheKey, response, PlaylistsCacheTtl);
+            return response;
+        }
+        catch (SpotifyAccountChangedException)
+        {
+            playlistProgress.Remove(progressKey);
+            throw;
+        }
+        finally
+        {
+            if (entered) gate.Semaphore.Release();
+            ReleasePlaylistGate(progressKey, gate);
+        }
     }
+
+    private async Task<(List<SpotifyPlaylistItem> Items, string? NextUrl, int Total)> FetchPlaylistPageAsync(string url, CancellationToken ct)
+    {
+        var json = await SendAuthenticatedRequestAsync(url, ct);
+        using var doc = JsonDocument.Parse(json);
+        var root = doc.RootElement;
+        var items = root.GetProperty("items").EnumerateArray().Select(ParsePlaylist).ToList();
+        var next = root.GetProperty("next").ValueKind == JsonValueKind.String ? root.GetProperty("next").GetString() : null;
+        var total = root.TryGetProperty("total", out var totalElement) && totalElement.TryGetInt32(out var value) ? value : -1;
+        return (items, next, total);
+    }
+
+    private PlaylistReadGate RetainPlaylistGate(string key)
+    {
+        lock (playlistGateLock)
+        {
+            if (!playlistGates.TryGetValue(key, out var gate)) playlistGates[key] = gate = new PlaylistReadGate();
+            gate.References++;
+            return gate;
+        }
+    }
+
+    private void ReleasePlaylistGate(string key, PlaylistReadGate gate)
+    {
+        lock (playlistGateLock)
+        {
+            if (--gate.References == 0)
+            {
+                playlistGates.Remove(key);
+                gate.Semaphore.Dispose();
+            }
+        }
+    }
+
+    private sealed class PlaylistReadGate { public SemaphoreSlim Semaphore { get; } = new(1, 1); public int References; }
+    private sealed record PlaylistProgress(IReadOnlyList<SpotifyPlaylistItem> Items, string NextUrl, IReadOnlyList<string> FirstPageIds, int Total);
 
     public async Task<SpotifyPlaylistTracksResponse> GetPlaylistTracksAsync(string playlistId, int offset = 0, int limit = 50, CancellationToken ct = default)
     {
