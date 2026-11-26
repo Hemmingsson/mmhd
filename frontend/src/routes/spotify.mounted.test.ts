@@ -21,7 +21,7 @@ vi.mock('svelte-sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } })
 vi.mock('#lib/navigation/replace-url.ts', () => ({ replaceUrl: vi.fn() }));
 
 import SpotifyPage from './(app)/spotify/+page.svelte';
-import { navigate } from '../mounted-test-page-state.svelte.ts';
+import { navigate } from '#lib/testing/mounted-page-state.svelte.ts';
 
 const eligible = () => ({
   connected: true,
@@ -131,6 +131,29 @@ describe('mounted Spotify page health behavior', () => {
     expect.soft(api.fetchSpotifyPlaylists).toHaveBeenCalledTimes(1);
   });
 
+  it('preserves appended mobile tracks across health polls', async () => {
+    const originalMatchMedia = window.matchMedia;
+    vi.spyOn(window, 'matchMedia').mockImplementation((query) => ({
+      ...originalMatchMedia(query),
+      matches: query.includes('max-width: 767px')
+    }));
+    mounted = mount(SpotifyPage, { target: document.body });
+    await settle();
+    const more = [...document.body.querySelectorAll<HTMLButtonElement>('button')].find(
+      (button) => button.textContent?.trim() === 'Load more'
+    );
+    expect(more).toBeDefined();
+    more?.click();
+    await settle();
+    expect(api.fetchSpotifyLikedSongs).toHaveBeenCalledTimes(2);
+    expect(document.body.textContent).toContain('Track 1');
+    expect(document.body.textContent).toContain('Track 51');
+    await pollNow();
+    expect(api.fetchSpotifyLikedSongs).toHaveBeenCalledTimes(2);
+    expect(document.body.textContent).toContain('Track 1');
+    expect(document.body.textContent).toContain('Track 51');
+  });
+
   it('shows cooldown and suppresses playlist detail reads until eligibility, retaining loaded detail', async () => {
     mounted = mount(SpotifyPage, { target: document.body });
     await settle();
@@ -160,5 +183,22 @@ describe('mounted Spotify page health behavior', () => {
       .soft(api.fetchSpotifyPlaylistTracks)
       .toHaveBeenCalledTimes(detailReadsBeforeNavigation + 1);
     expect(document.body.textContent).toContain('Track 1');
+    [...document.body.querySelectorAll<HTMLButtonElement>('button')]
+      .find((button) => button.textContent?.trim() === '2')
+      ?.click();
+    await settle();
+    expect(document.body.textContent).toContain('Track 51');
+    const reads = api.fetchSpotifyPlaylistTracks.mock.calls.length;
+    api.fetchSpotifyStatus.mockResolvedValueOnce(cooling());
+    await pollNow();
+    [...document.body.querySelectorAll<HTMLButtonElement>('button')]
+      .find((button) => button.textContent?.trim() === '1')
+      ?.click();
+    await settle();
+    expect(api.fetchSpotifyPlaylistTracks).toHaveBeenCalledTimes(reads);
+    api.fetchSpotifyStatus.mockResolvedValue(eligible());
+    await pollNow();
+    expect(api.fetchSpotifyPlaylistTracks).toHaveBeenCalledTimes(reads);
+    expect(document.body.textContent).toContain('Track 51');
   });
 });

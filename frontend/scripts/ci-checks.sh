@@ -32,7 +32,7 @@ without_sync() {
 }
 
 logs=$(mktemp -d)
-names=(lint check test build)
+names=(lint check test test:mounted build)
 declare -A pids status
 
 run() {
@@ -48,7 +48,7 @@ run() {
   pids[$name]=$!
 }
 
-for name in lint check test; do
+for name in lint check test test:mounted; do
   command=$(without_sync "$name") || exit 1
   run "$name" env PATH="$PWD/node_modules/.bin:$PATH" bash -c "$command"
 done
@@ -57,7 +57,7 @@ for name in lint check; do
   status[$name]=$?
 done
 run build bun run build
-for name in test build; do
+for name in test test:mounted build; do
   wait "${pids[$name]}"
   status[$name]=$?
 done

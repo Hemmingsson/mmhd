@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack, type Snippet } from 'svelte';
   import { page } from '$app/state';
   import type { SpotifyApiPlaylist, SpotifyApiTrack } from '#lib/api-client.ts';
   import { fetchSpotifyPlaylistTracks } from '#lib/api-client.ts';
@@ -18,8 +19,17 @@
 
   // A Spotify playlist, as a page pushed from the Playlists grid (/spotify?tab=playlists&
   // playlist=<id>): its own nav bar with Back to the grid, the cover centred on a phone.
-  type Props = { playlist: SpotifyApiPlaylist; backHref: string };
-  const { playlist, backHref }: Props = $props();
+  const {
+    playlist,
+    backHref,
+    coolingDown = false,
+    healthNotice
+  }: {
+    playlist: SpotifyApiPlaylist;
+    backHref: string;
+    coolingDown?: boolean;
+    healthNotice?: Snippet;
+  } = $props();
 
   const limit = 50;
 
@@ -41,16 +51,21 @@
   let tracks = $state<SpotifyApiTrack[]>([]);
   let total = $state(0);
   let offset = $state(0);
-  let isLoading = $state(true);
+  let isLoading = $state(false);
+  let loadedPlaylist: string | null = null;
   let error = $state<string | null>(null);
   let searchQuery = $state('');
   let expandedMatchIds = $state(new Set<string>());
 
   async function loadTracks(newOffset: number) {
+    if (coolingDown) return;
+    const playlistId = playlist.spotifyId;
     isLoading = true;
     error = null;
     try {
-      const result = await fetchSpotifyPlaylistTracks(playlist.spotifyId, newOffset, limit);
+      const result = await fetchSpotifyPlaylistTracks(playlistId, newOffset, limit);
+      if (playlistId !== playlist.spotifyId) return;
+      loadedPlaylist = playlistId;
       tracks = result.items;
       total = result.total;
       offset = result.offset;
@@ -62,7 +77,11 @@
   }
 
   $effect(() => {
-    void loadTracks(0);
+    const playlistId = playlist.spotifyId;
+    if (!coolingDown)
+      untrack(() => {
+        if (loadedPlaylist !== playlistId) void loadTracks(0);
+      });
   });
 
   const filteredTracks = $derived(
@@ -121,6 +140,8 @@
       back={{ label: 'Spotify', href: backHref }}
       search={compact ? undefined : filterField}
     />
+
+    {@render healthNotice?.()}
 
     <!-- Hero: the cover centred on a phone, beside the title on desktop. -->
     <div
@@ -182,6 +203,7 @@
           variant="outline"
           class="mt-4 h-11 rounded-full px-5 md:h-8 md:rounded-lg md:px-3"
           onclick={() => loadTracks(offset)}
+          disabled={coolingDown}
         >
           Retry
         </Button>
@@ -218,7 +240,13 @@
           <p class="text-body text-muted-foreground md:text-sm">No tracks found</p>
         </div>
       {/if}
-      <PaginationControls {offset} {limit} {total} onPageChange={loadTracks} {isLoading} />
+      <PaginationControls
+        {offset}
+        {limit}
+        {total}
+        onPageChange={loadTracks}
+        isLoading={isLoading || coolingDown}
+      />
     {/if}
   </ScrollArea>
 </div>

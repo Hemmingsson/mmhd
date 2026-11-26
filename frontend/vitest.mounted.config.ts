@@ -11,7 +11,7 @@ export default defineConfig({
     alias: [
       {
         find: '$app/state',
-        replacement: resolve(import.meta.dirname, 'src/mounted-test-page-state.svelte.ts')
+        replacement: resolve(import.meta.dirname, 'src/lib/testing/mounted-page-state.svelte.ts')
       },
       {
         find: '$app/env/public',

@@ -16,6 +16,7 @@
     "check:watch": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json --watch",
     "lint": "oxfmt --check && svelte-kit sync && oxlint && bun oxlint/svelte-markup.mjs",
     "test": "svelte-kit sync && vitest run",
+    "test:mounted": "vitest run --config vitest.mounted.config.ts",
     "test:watch": "svelte-kit sync && vitest",
     "format": "oxfmt",
     "prepare": "git config core.hooksPath .githooks || true",

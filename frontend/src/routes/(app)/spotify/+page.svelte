@@ -206,6 +206,7 @@
 
   $effect(() => poll(refreshSpotifyHealth, 60_000));
 
+  const spotifyConnected = $derived(status?.connected === true);
   const spotifyCoolingDown = $derived(spotifyIsCoolingDown(status));
   const spotifyRetryAt = $derived(formatSpotifyRetryTime(status?.coordinator?.cooldownUntil));
 
@@ -327,15 +328,28 @@
     }
   }
 
-  // Load data when Spotify connects. The likes start over from the top when the width crosses
-  // md: a phone's grown list and a desktop's one page are different shapes of the same data.
+  // Health polls replace status, but only connection, eligibility and layout transitions load data.
+  let likedLayout: boolean | undefined;
   $effect(() => {
-    if (!status?.connected) return;
-    void compact;
-    untrack(() => void loadLikedSongs(0));
+    const connected = spotifyConnected;
+    const cooling = spotifyCoolingDown;
+    const layout = compact;
+    untrack(() => {
+      if (!connected) {
+        likedLayout = undefined;
+        return;
+      }
+      if (!cooling && (likedLayout !== layout || likedTotal === null)) {
+        likedLayout = layout;
+        void loadLikedSongs(0);
+      }
+    });
   });
   $effect(() => {
-    if (status?.connected) untrack(() => void loadPlaylists());
+    if (spotifyConnected && !spotifyCoolingDown)
+      untrack(() => {
+        if (!playlistsLoaded) void loadPlaylists();
+      });
   });
 
   async function handleConnect() {
@@ -358,7 +372,9 @@
         status = { ...status, connected: false, connectedAt: null, tokenExpired: false };
       }
       likedSongs = [];
+      likedTotal = null;
       playlists = [];
+      playlistsLoaded = false;
       expandedLikedMatchIds = new Set();
       if (playlistParam) void replaceUrl('/spotify');
     } catch (err) {
@@ -640,7 +656,12 @@
   </div>
 {:else if playlistParam}
   {#if selectedPlaylist}
-    <PlaylistDetailView playlist={selectedPlaylist} backHref={PLAYLISTS_HREF} />
+    <PlaylistDetailView
+      playlist={selectedPlaylist}
+      backHref={PLAYLISTS_HREF}
+      coolingDown={spotifyCoolingDown}
+      healthNotice={spotifyHealthNotice}
+    />
   {:else}
     <!-- A pushed playlist whose list is still loading (a deep link or a reload). -->
     <div class="flex min-h-0 flex-1 flex-col">
@@ -650,7 +671,8 @@
           largeTitle={false}
           back={{ label: 'Spotify', href: PLAYLISTS_HREF }}
         />
-        <TrackListSkeleton />
+        {@render spotifyHealthNotice()}
+        {#if !spotifyCoolingDown}<TrackListSkeleton />{/if}
       </ScrollArea>
     </div>
   {/if}

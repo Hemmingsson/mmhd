@@ -22,6 +22,7 @@ export default defineConfig({
   test: {
     environment: 'node',
     include: ['src/**/*.{test,spec}.ts', 'oxlint/**/*.test.ts'],
+    exclude: ['src/**/*.mounted.test.ts'],
     // Files share a worker's module cache instead of each loading the app again, which
     // src/test-setup.ts makes safe by resetting modules and stubs around every file. Files and
     // the tests in them run in a random order, so a test that leans on another's leftovers
