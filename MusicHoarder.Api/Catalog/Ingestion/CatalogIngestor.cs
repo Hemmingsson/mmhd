@@ -693,6 +693,16 @@ public sealed partial class CatalogIngestor(
         });
     }
 
+    // Child value collections below (name variations, artist relations, sublabels, tracks, credits,
+    // release labels, formats, identifiers, URLs) use delete+reinsert on refresh intentionally:
+    // - Discogs payloads carry no stable per-child IDs (order is given only by Sequence).
+    // - Zero foreign keys and zero API DTOs expose these rows' surrogate Ids (tracks and credits
+    //   are addressed by (ReleaseId, Sequence) or value fields).
+    // - Refreshes are infrequent (Discogs:RefreshDays, default 30d) and transactional.
+    // Entities whose Ids ARE externally referenced or hold local state (CatalogArtist, CatalogLabel,
+    // CatalogMaster, CatalogRelease, CatalogImage, CatalogDiscographyEntry) upsert in place.
+    // Do not point an FK or wire contract at a child value row's surrogate Id without first
+    // switching that table to in-place upsert.
     private static void ReplaceNameVariations(CatalogArtist artist, IReadOnlyList<string>? variations)
     {
         artist.NameVariations.Clear();
