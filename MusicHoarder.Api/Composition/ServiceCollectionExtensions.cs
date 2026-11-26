@@ -602,6 +602,8 @@ public static class ServiceCollectionExtensions
             sp.GetRequiredService<ILogger<LyricsTranslationService>>()));
 
         services.AddSingleton<ISpotifyAppCredentialsProvider, SpotifyAppCredentialsProvider>();
+        // Account OAuth and app client-credentials share one process-local Web API budget/cooldown.
+        services.AddSingleton<SpotifyRequestCoordinator>();
 
         // The app-token transport (client-credentials token cache, rate limit, 429/401 policy) is
         // one singleton so every catalog lookup shares the token cache and the request budget.
@@ -611,7 +613,7 @@ public static class ServiceCollectionExtensions
             var cache = sp.GetRequiredService<Microsoft.Extensions.Caching.Memory.IMemoryCache>();
             var options = sp.GetRequiredService<IOptions<MusicEnricherOptions>>();
             var logger = sp.GetRequiredService<ILogger<SpotifyClientCredentialsClient>>();
-            return new SpotifyClientCredentialsClient(httpClient, cache, options, logger, sp.GetRequiredService<TimeProvider>());
+            return new SpotifyClientCredentialsClient(httpClient, cache, options, logger, sp.GetRequiredService<TimeProvider>(), sp.GetRequiredService<SpotifyRequestCoordinator>());
         });
 
         services.AddSingleton<ISpotifyCatalogSearchService>(sp => new SpotifyCatalogSearchService(
@@ -700,7 +702,8 @@ public static class ServiceCollectionExtensions
             var logger = sp.GetRequiredService<ILogger<SpotifyApiService>>();
             var ownerLookup = sp.GetRequiredService<IOwnerLookupService>();
             var options = sp.GetRequiredService<IOptions<MusicEnricherOptions>>();
-            return new SpotifyApiService(scopeFactory, oauthService, httpClient, cache, ownerLookup, options, logger);
+            return new SpotifyApiService(scopeFactory, oauthService, httpClient, cache, ownerLookup, options, logger,
+                sp.GetRequiredService<SpotifyRequestCoordinator>(), sp.GetRequiredService<TimeProvider>());
         });
         services.AddSingleton<ISpotifyLibraryComparisonService>(sp =>
         {

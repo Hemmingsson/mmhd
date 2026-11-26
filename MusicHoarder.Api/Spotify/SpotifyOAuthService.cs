@@ -92,7 +92,7 @@ public class SpotifyOAuthService(
 
             if (!response.IsSuccessStatusCode)
             {
-                logger.LogError("Spotify token exchange failed: {StatusCode} {Body}", response.StatusCode, json);
+                logger.LogError("Spotify token exchange failed: {StatusCode}", response.StatusCode);
                 return new SpotifyTokenResult(false, DescribeTokenError(response.StatusCode, json, "Token exchange failed"));
             }
 
@@ -150,7 +150,7 @@ public class SpotifyOAuthService(
 
             if (!response.IsSuccessStatusCode)
             {
-                logger.LogError("Spotify token refresh failed: {StatusCode} {Body}", response.StatusCode, json);
+                logger.LogError("Spotify token refresh failed: {StatusCode}", response.StatusCode);
                 return new SpotifyTokenResult(false, $"Token refresh failed: {response.StatusCode}");
             }
 

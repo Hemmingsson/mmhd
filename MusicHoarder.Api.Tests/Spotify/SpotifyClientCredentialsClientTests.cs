@@ -254,7 +254,7 @@ public class SpotifyClientCredentialsClientTests
 
         Assert.Same(call, finished);
         var ex = await Assert.ThrowsAsync<ProviderRateLimitedException>(() => call);
-        Assert.Equal(QuotaRetryAfter, ex.RetryAfter);
+        Assert.InRange(ex.RetryAfter.TotalSeconds, QuotaRetryAfter.TotalSeconds - 1, QuotaRetryAfter.TotalSeconds);
         Assert.Equal(2, handler.SendCount); // token + the one 429, no retries
     }
 
@@ -282,19 +282,43 @@ public class SpotifyClientCredentialsClientTests
     }
 
     [Fact]
-    public async Task GetJsonAsync_ABlockedEndpoint_DoesNotBlockTheOthers()
+    public async Task GetJsonAsync_LongRateLimit_DefersOtherEndpointAndAuthPath()
     {
         // The reporter's direct check: /v1/albums was closed for 21 h while /v1/search still answered.
         var handler = new ScriptedHttpHandler();
         handler.EnqueueToken();
         handler.Enqueue(HttpStatusCode.TooManyRequests, retryAfter: QuotaRetryAfter);
-        handler.EnqueueJson("""{"tracks":{"items":[]}}""");
-
         var client = CreateClient(handler);
         await Assert.ThrowsAsync<ProviderRateLimitedException>(
             () => client.GetJsonAsync("cid", "sec", AlbumUrl, CancellationToken.None));
+        var ex = await Assert.ThrowsAsync<ProviderRateLimitedException>(
+            () => client.GetJsonAsync("cid", "sec", SearchUrl, CancellationToken.None));
+        Assert.InRange(ex.RetryAfter.TotalSeconds, QuotaRetryAfter.TotalSeconds - 1, QuotaRetryAfter.TotalSeconds);
+        Assert.Equal(2, handler.SendCount); // global cooldown is checked before a second Web API request
+    }
 
-        Assert.Equal("""{"tracks":{"items":[]}}""", await client.GetJsonAsync("cid", "sec", SearchUrl, CancellationToken.None));
+    [Fact]
+    public async Task Coordinator_QuotaCooldownIsSharedAcrossAuthPathsAndExposesSafeHealth()
+    {
+        var clock = new ManualTimeProvider(new DateTimeOffset(2026, 11, 13, 12, 0, 0, TimeSpan.Zero));
+        var opts = Microsoft.Extensions.Options.Options.Create(new MusicEnricherOptions
+        {
+            SourceDirectory = "/s", DestinationDirectory = "/d", SpotifyApiRequestsPerSecond = 20,
+            SpotifyApiMaxInlineRetryAfterSeconds = 30,
+        });
+        var coordinator = new SpotifyRequestCoordinator(opts, clock);
+        using var response = new HttpResponseMessage(HttpStatusCode.TooManyRequests);
+        response.Headers.RetryAfter = new System.Net.Http.Headers.RetryConditionHeaderValue(TimeSpan.FromHours(2));
+        response.Content = new StringContent("""{"error":{"reason":"QUOTA_EXCEEDED"}}""");
+
+        await coordinator.RegisterRateLimitAsync(response, "albums", "client_credentials", CancellationToken.None);
+        var health = coordinator.Snapshot;
+        Assert.True(health.IsCoolingDown);
+        Assert.Equal("QUOTA_EXCEEDED", health.Reason);
+        Assert.Equal(clock.GetUtcNow() + TimeSpan.FromHours(2), health.CooldownUntil);
+        Assert.Null(health.Connected); // connectivity is account state, not rate-limit state
+        await Assert.ThrowsAsync<MusicHoarder.Api.Enrichment.ProviderRateLimitedException>(
+            () => coordinator.AcquireAsync("owner_oauth", "me", CancellationToken.None));
     }
 
     [Fact]
@@ -425,7 +449,8 @@ public class SpotifyClientCredentialsClientTests
             SpotifyApiMaxInlineRetryAfterSeconds = maxInlineRetryAfterSeconds,
         });
         return new SpotifyClientCredentialsClient(
-            httpClient, cache, opts, NullLogger<SpotifyClientCredentialsClient>.Instance, timeProvider ?? TimeProvider.System);
+            httpClient, cache, opts, NullLogger<SpotifyClientCredentialsClient>.Instance, timeProvider ?? TimeProvider.System,
+            new SpotifyRequestCoordinator(opts, timeProvider ?? TimeProvider.System));
     }
 
     private sealed class ManualClock : ISystemClock

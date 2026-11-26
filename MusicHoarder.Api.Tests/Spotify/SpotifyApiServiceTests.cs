@@ -434,7 +434,9 @@ public class SpotifyApiServiceTests
             SourceDirectory = "/s",
             DestinationDirectory = "/d",
         });
-        return new SpotifyApiService(scopeFactory, oauthService, apiHttpClient, cache, ownerLookup, enricherOpts, logger);
+        var time = TimeProvider.System;
+        return new SpotifyApiService(scopeFactory, oauthService, apiHttpClient, cache, ownerLookup, enricherOpts, logger,
+            new SpotifyRequestCoordinator(enricherOpts, time), time);
     }
 
     private sealed class FakeHttpHandler(

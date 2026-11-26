@@ -18,12 +18,13 @@ public class SpotifyApiService(
     IMemoryCache cache,
     IOwnerLookupService ownerLookup,
     IOptions<MusicEnricherOptions> options,
-    ILogger<SpotifyApiService> logger) : ISpotifyApiService
+    ILogger<SpotifyApiService> logger,
+    SpotifyRequestCoordinator coordinator,
+    TimeProvider time) : ISpotifyApiService
 {
     private const string BaseUrl = "https://api.spotify.com/v1";
     private const string PlaylistsCacheKey = "spotify_playlists";
     private static readonly TimeSpan PlaylistsCacheTtl = TimeSpan.FromSeconds(60);
-    private static readonly TimeSpan RateLimitDefaultDelay = TimeSpan.FromSeconds(5);
     private const int MaxRetries = 3;
 
     public async Task<SpotifyLikedSongsResponse> GetLikedSongsAsync(int offset = 0, int limit = 50, CancellationToken ct = default)
@@ -117,28 +118,36 @@ public class SpotifyApiService(
 
         for (var attempt = 0; attempt <= MaxRetries; attempt++)
         {
-            var request = new HttpRequestMessage(HttpMethod.Get, url);
+            var endpoint = EndpointFamily(url);
+            using var permit = await coordinator.AcquireAsync("owner_oauth", endpoint, ct);
+            using var request = new HttpRequestMessage(HttpMethod.Get, url);
             request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", accessToken);
 
-            var response = await httpClient.SendAsync(request, ct);
+            using var response = await httpClient.SendAsync(request, ct);
+            if (response.StatusCode != HttpStatusCode.TooManyRequests)
+                coordinator.RecordResponse(response, endpoint, "owner_oauth");
 
             if (response.StatusCode == HttpStatusCode.TooManyRequests)
             {
                 // A wait past the cap (an exhausted quota asks for hours) is not slept out: the 429
                 // surfaces as an HttpRequestException below instead of hanging the sync.
-                var retryAfter = RetryAfterHeader.Read(response, DateTimeOffset.UtcNow) ?? RateLimitDefaultDelay;
+                var retryAfter = await coordinator.RegisterRateLimitAsync(response, endpoint, "owner_oauth", ct);
+                coordinator.RecordResponse(response, endpoint, "owner_oauth", "rate_limited", retryAfter);
                 if (retryAfter <= TimeSpan.FromSeconds(options.Value.SpotifyApiMaxInlineRetryAfterSeconds)
                     && attempt < MaxRetries)
                 {
                     logger.LogWarning("Spotify rate limited. Retrying after {Delay}s (attempt {Attempt}/{Max})",
                         retryAfter.TotalSeconds, attempt + 1, MaxRetries);
-                    await Task.Delay(retryAfter, ct);
+                    permit.Dispose();
+                    await Task.Delay(coordinator.AddRetryJitter(retryAfter), time, ct);
                     continue;
                 }
+                throw new SpotifyRateLimitException(retryAfter, response.StatusCode);
             }
 
             if (response.StatusCode == HttpStatusCode.Unauthorized)
             {
+                permit.Dispose();
                 if (attempt == 0)
                 {
                     logger.LogInformation("Spotify returned 401, attempting token refresh");
@@ -161,15 +170,23 @@ public class SpotifyApiService(
                 var backoff = TimeSpan.FromSeconds(Math.Pow(2, attempt)); // 1s, 2s, 4s
                 logger.LogWarning("Spotify returned {Status}. Retrying after {Delay}s (attempt {Attempt}/{Max})",
                     (int)response.StatusCode, backoff.TotalSeconds, attempt + 1, MaxRetries);
-                await Task.Delay(backoff, ct);
+                permit.Dispose();
+                await Task.Delay(backoff, time, ct);
                 continue;
             }
 
-            response.EnsureSuccessStatusCode();
+            if (!response.IsSuccessStatusCode)
+                response.EnsureSuccessStatusCode();
             return await response.Content.ReadAsStringAsync(ct);
         }
 
-        throw new SpotifyRateLimitException("Spotify API rate limit exceeded after maximum retries.");
+        throw new SpotifyRateLimitException(TimeSpan.Zero);
+    }
+
+    private static string EndpointFamily(string url)
+    {
+        var segments = new Uri(url).AbsolutePath.Split('/', StringSplitOptions.RemoveEmptyEntries);
+        return segments.Length > 1 ? segments[1] : "unknown";
     }
 
     private async Task<string> GetAccessTokenAsync(CancellationToken ct)
@@ -312,4 +329,8 @@ public class SpotifyApiService(
 
 public class SpotifyNotConnectedException() : Exception("Spotify is not connected.");
 
-public class SpotifyRateLimitException(string message) : Exception(message);
+public class SpotifyRateLimitException(TimeSpan retryAfter, HttpStatusCode statusCode = HttpStatusCode.TooManyRequests)
+    : HttpRequestException($"Spotify rate limited. Retry after {retryAfter.TotalSeconds:F0}s.", null, statusCode)
+{
+    public TimeSpan RetryAfter { get; } = retryAfter;
+}

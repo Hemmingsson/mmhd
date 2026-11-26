@@ -7,16 +7,15 @@ using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.Options;
 using MusicHoarder.Api.Enrichment;
 using MusicHoarder.Api.Options;
-using MusicHoarder.Api.RateLimiting;
 
 namespace MusicHoarder.Api.Spotify;
 
 /// <summary>
 /// App-authenticated GET against the Spotify Web API for the catalog lookups that need no user:
 /// a client-credentials token per app id (fetched under a lock, cached until shortly before it
-/// expires), the process-wide request rate limit, and the response policy every lookup shares —
+/// expires), the shared process-local Web API coordinator, and the response policy every lookup shares —
 /// a 429 with a short <c>Retry-After</c> is waited out and retried, a long one (a Development Mode
-/// quota answers with hours) is reported at once and the endpoint skipped until it expires, a 401
+/// quota answers with hours) is reported at once and Web API calls are deferred until it expires, a 401
 /// refreshes the token exactly once, and anything else non-2xx gives up. Callers hand it a URL and
 /// get the JSON body back, or <c>null</c> when Spotify had nothing usable; parsing is theirs
 /// (<see cref="SpotifyCatalogSearchService"/>). User-token requests do not come through here —
@@ -27,22 +26,15 @@ public sealed class SpotifyClientCredentialsClient(
     IMemoryCache cache,
     IOptions<MusicEnricherOptions> options,
     ILogger<SpotifyClientCredentialsClient> logger,
-    TimeProvider time)
+    TimeProvider time,
+    SpotifyRequestCoordinator? coordinator = null)
 {
     private const string AccountsTokenUrl = "https://accounts.spotify.com/api/token";
     private const string UserAgent = "MusicHoarder/1.0 (https://github.com/Jeffreyyvdb/MusicHoarder)";
-    private static readonly TimeSpan RateLimitDefaultDelay = TimeSpan.FromSeconds(5);
     private const int MaxRetries = 3;
-
-    // One bucket per process, like every other catalog client's, so every consumer of the
-    // catalog service shares the configured SpotifyApiRequestsPerSecond.
-    private static readonly ReconfigurableRateLimiter RateLimiter = new();
+    private readonly SpotifyRequestCoordinator coordinator = coordinator ?? new(options, time);
 
     private readonly ConcurrentDictionary<string, SemaphoreSlim> _tokenLocks = new(StringComparer.Ordinal);
-
-    // Endpoint ("search", "albums", …) → when Spotify said it may be asked again, after a
-    // Retry-After too long to wait out. Per endpoint: a quota can close one while another answers.
-    private readonly ConcurrentDictionary<string, DateTimeOffset> _endpointBlockedUntil = new(StringComparer.Ordinal);
 
     /// <summary>
     /// GETs <paramref name="url"/> as the app identified by <paramref name="clientId"/> and returns the
@@ -58,20 +50,6 @@ public sealed class SpotifyClientCredentialsClient(
             return null;
 
         var endpoint = EndpointOf(url);
-        ThrowIfEndpointBlocked(endpoint);
-
-        // QueueLimit must be > 0 so concurrent enrichment workers wait for tokens instead of
-        // failing immediately (matches AcoustIdService rate-limiter behavior).
-        using var lease = await RateLimiter.AcquireAsync(options.Value.SpotifyApiRequestsPerSecond, ct);
-        if (!lease.IsAcquired)
-        {
-            logger.LogWarning("Spotify catalog rate limiter could not grant a permit (disposed or canceled)");
-            return null;
-        }
-
-        // Another request may have closed the endpoint while this one queued for a permit.
-        ThrowIfEndpointBlocked(endpoint);
-
         var accessToken = await GetAccessTokenAsync(clientId, clientSecret, ct);
         if (accessToken is null)
             return null;
@@ -79,31 +57,33 @@ public sealed class SpotifyClientCredentialsClient(
         var refreshedTokenAfter401 = false;
         for (var attempt = 0; attempt <= MaxRetries; attempt++)
         {
+            using var permit = await coordinator.AcquireAsync("client_credentials", endpoint, ct);
             using var request = new HttpRequestMessage(HttpMethod.Get, url);
             request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", accessToken);
             request.Headers.TryAddWithoutValidation("User-Agent", UserAgent);
 
-            var response = await httpClient.SendAsync(request, ct);
+            using var response = await httpClient.SendAsync(request, ct);
+            if (response.StatusCode != HttpStatusCode.TooManyRequests)
+                coordinator.RecordResponse(response, endpoint, "client_credentials");
 
             if (response.StatusCode == HttpStatusCode.TooManyRequests)
             {
-                var retryAfter = RetryAfterHeader.Read(response, time.GetUtcNow()) ?? RateLimitDefaultDelay;
+                var retryAfter = await coordinator.RegisterRateLimitAsync(response, endpoint, "client_credentials", ct);
+                coordinator.RecordResponse(response, endpoint, "client_credentials", "rate_limited", retryAfter);
                 var waitInline = retryAfter <= TimeSpan.FromSeconds(options.Value.SpotifyApiMaxInlineRetryAfterSeconds);
                 if (waitInline && attempt < MaxRetries)
                 {
                     logger.LogWarning(
                         "Spotify catalog request rate limited. Retrying after {Delay}s (attempt {Attempt}/{Max})",
                         retryAfter.TotalSeconds, attempt + 1, MaxRetries);
-                    await Task.Delay(retryAfter, time, ct);
+                    permit.Dispose();
+                    await Task.Delay(coordinator.AddRetryJitter(retryAfter), time, ct);
                     continue;
                 }
 
                 if (!waitInline)
                 {
-                    BlockEndpoint(endpoint, time.GetUtcNow() + retryAfter);
-                    logger.LogWarning(
-                        "Spotify catalog endpoint {Endpoint} rate limited for {Delay}s; skipping it until then. {Body}",
-                        endpoint, retryAfter.TotalSeconds, await response.Content.ReadAsStringAsync(ct));
+                    logger.LogWarning("Spotify catalog endpoint family {Endpoint} rate limited for {Delay}s", endpoint, retryAfter.TotalSeconds);
                 }
 
                 throw new ProviderRateLimitedException(retryAfter);
@@ -111,6 +91,7 @@ public sealed class SpotifyClientCredentialsClient(
 
             if (response.StatusCode == HttpStatusCode.Unauthorized && !refreshedTokenAfter401)
             {
+                permit.Dispose();
                 InvalidateTokenCache(clientId);
                 accessToken = await GetAccessTokenAsync(clientId, clientSecret, ct);
                 refreshedTokenAfter401 = true;
@@ -121,14 +102,13 @@ public sealed class SpotifyClientCredentialsClient(
 
             if (response.StatusCode == HttpStatusCode.Unauthorized)
             {
-                logger.LogWarning("Spotify catalog request unauthorized after token refresh: {Url}", url);
+                logger.LogWarning("Spotify catalog request unauthorized after token refresh for {Endpoint}", endpoint);
                 return null;
             }
 
             if (!response.IsSuccessStatusCode)
             {
-                var body = await response.Content.ReadAsStringAsync(ct);
-                logger.LogWarning("Spotify catalog request failed: {Status} {Url} {Body}", (int)response.StatusCode, url, body);
+                logger.LogWarning("Spotify catalog request failed: {Status} {Endpoint}", (int)response.StatusCode, endpoint);
                 return null;
             }
 
@@ -137,17 +117,6 @@ public sealed class SpotifyClientCredentialsClient(
 
         return null;
     }
-
-    private void ThrowIfEndpointBlocked(string endpoint)
-    {
-        var now = time.GetUtcNow();
-        if (_endpointBlockedUntil.TryGetValue(endpoint, out var until) && until > now)
-            throw new ProviderRateLimitedException(until - now);
-    }
-
-    // Extend-only, so a shorter wait reported later never reopens an endpoint early.
-    private void BlockEndpoint(string endpoint, DateTimeOffset until) =>
-        _endpointBlockedUntil.AddOrUpdate(endpoint, until, (_, current) => current > until ? current : until);
 
     /// <summary>The Web API resource a URL addresses — <c>search</c>, <c>albums</c>, <c>tracks</c>, …</summary>
     internal static string EndpointOf(string url) =>
@@ -175,12 +144,11 @@ public sealed class SpotifyClientCredentialsClient(
             });
             request.Headers.TryAddWithoutValidation("User-Agent", UserAgent);
 
-            var response = await httpClient.SendAsync(request, ct);
+            using var response = await httpClient.SendAsync(request, ct);
             var json = await response.Content.ReadAsStringAsync(ct);
             if (!response.IsSuccessStatusCode)
             {
-                logger.LogWarning("Spotify client-credentials token request failed: {Status} {Body}",
-                    (int)response.StatusCode, json);
+                logger.LogWarning("Spotify client-credentials token request failed: {Status}", (int)response.StatusCode);
                 return null;
             }
 

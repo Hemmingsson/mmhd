@@ -179,7 +179,7 @@ public class MusicEnricherOptions
     /// </summary>
     public bool EnableTrackerProvider { get; set; } = true;
 
-    /// <summary>Max Spotify Web API search requests per second (catalog enrichment, client-credentials).</summary>
+    /// <summary>Conservative Spotify Web API requests-per-second pacing shared by catalog and account OAuth calls.</summary>
     [Range(1, 20)]
     public int SpotifyApiRequestsPerSecond { get; set; } = 4;
 
