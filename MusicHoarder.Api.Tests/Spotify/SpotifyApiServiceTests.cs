@@ -4,6 +4,8 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
+using MusicHoarder.Api.Enrichment;
 using MusicHoarder.Api.Options;
 using MusicHoarder.Api.Persistence;
 using MusicHoarder.Api.Spotify;
@@ -51,6 +53,126 @@ public class SpotifyApiServiceTests
         Assert.Equal(TimeSpan.FromHours(2), exception.RetryAfter);
         Assert.Equal(0, handler.SendCount);
         Assert.Null(handler.LastRequestUrl);
+    }
+
+    [Fact]
+    public async Task Account_and_catalog_wire_requests_share_one_paced_timeline()
+    {
+        await using var db = CreateDb();
+        SeedConnectedSettings(db);
+        var clock = new AdvancingTimeProvider(new DateTimeOffset(2026, 11, 26, 12, 0, 0, TimeSpan.Zero));
+        var options = CreateSpotifyOptions(maxInlineSeconds: 30);
+        var coordinator = new SpotifyRequestCoordinator(options, clock);
+        var handler = new CoordinatedSpotifyHandler(clock);
+        var account = CreateService(db, handler, coordinator: coordinator, timeProvider: clock);
+        var catalog = CreateCatalogClient(handler, coordinator, clock, options);
+
+        var accountCall = account.GetLikedSongsAsync();
+        await WaitUntilAsync(() => handler.ApiRequests.Count == 1);
+        var catalogCall = catalog.GetJsonAsync("catalog-client", "secret", "https://api.spotify.com/v1/tracks/catalog-track", CancellationToken.None);
+        await clock.WaitForTimerAsync();
+        clock.Advance(TimeSpan.FromMilliseconds(50));
+
+        await Task.WhenAll(accountCall, catalogCall);
+        var requests = handler.ApiRequests.OrderBy(request => request.At).ToArray();
+        Assert.Equal(2, requests.Length);
+        Assert.Contains(requests, request => request.Url.Contains("/me/tracks", StringComparison.Ordinal));
+        Assert.Contains(requests, request => request.Url.EndsWith("/tracks/catalog-track", StringComparison.Ordinal));
+        Assert.True(requests[1].At - requests[0].At >= TimeSpan.FromMilliseconds(50),
+            $"Shared coordinator allowed wire attempts only {requests[1].At - requests[0].At} apart.");
+    }
+
+    [Fact]
+    public async Task Catalog_401_retry_uses_a_new_paced_wire_slot()
+    {
+        var clock = new AdvancingTimeProvider(new DateTimeOffset(2026, 11, 26, 12, 0, 0, TimeSpan.Zero));
+        var options = CreateSpotifyOptions(maxInlineSeconds: 30);
+        var coordinator = new SpotifyRequestCoordinator(options, clock);
+        var handler = new CoordinatedSpotifyHandler(clock)
+        {
+            ApiResponse = (request, attempt) => attempt == 1
+                ? new HttpResponseMessage(HttpStatusCode.Unauthorized)
+                : Json(HttpStatusCode.OK, "{\"id\":\"catalog-track\"}")
+        };
+        var catalog = CreateCatalogClient(handler, coordinator, clock, options);
+
+        var call = catalog.GetJsonAsync("catalog-client", "secret", "https://api.spotify.com/v1/tracks/catalog-track", CancellationToken.None);
+        await WaitUntilAsync(() => handler.ApiRequests.Count == 1);
+        await clock.WaitForTimerAsync();
+        clock.Advance(TimeSpan.FromMilliseconds(50));
+
+        Assert.Equal("{\"id\":\"catalog-track\"}", await call);
+        var requests = handler.ApiRequests.ToArray();
+        Assert.Equal(2, requests.Length);
+        Assert.Equal(HttpStatusCode.Unauthorized, requests[0].Status);
+        Assert.Equal(HttpStatusCode.OK, requests[1].Status);
+        Assert.True(requests[1].At - requests[0].At >= TimeSpan.FromMilliseconds(50));
+    }
+
+    [Fact]
+    public async Task Pacing_waiter_observes_new_cooldown_then_recovers_after_clock_advance()
+    {
+        await using var db = CreateDb();
+        SeedConnectedSettings(db);
+        var clock = new AdvancingTimeProvider(new DateTimeOffset(2026, 11, 26, 12, 0, 0, TimeSpan.Zero));
+        var options = CreateSpotifyOptions(maxInlineSeconds: 30);
+        var coordinator = new SpotifyRequestCoordinator(options, clock);
+        var handler = new CoordinatedSpotifyHandler(clock) { GateFirstApiResponse = true };
+        var account = CreateService(db, handler, coordinator: coordinator, timeProvider: clock);
+        var catalog = CreateCatalogClient(handler, coordinator, clock, options);
+
+        var first = account.GetLikedSongsAsync();
+        await handler.FirstApiRequest.Task;
+        var waitingCatalog = catalog.GetJsonAsync("catalog-client", "secret", "https://api.spotify.com/v1/tracks/catalog-track", CancellationToken.None);
+        await clock.WaitForTimerAsync();
+        handler.ReleaseFirstApiResponse(HttpStatusCode.TooManyRequests, "{\"error\":{\"reason\":\"QUOTA_EXCEEDED\"}}", TimeSpan.FromHours(2));
+
+        var rateLimited = await Assert.ThrowsAsync<SpotifyRateLimitException>(() => first);
+        Assert.Equal(TimeSpan.FromHours(2), rateLimited.RetryAfter);
+        clock.Advance(TimeSpan.FromMilliseconds(50));
+        var deferredCatalog = await Assert.ThrowsAsync<ProviderRateLimitedException>(() => waitingCatalog);
+        Assert.Equal(TimeSpan.FromHours(2) - TimeSpan.FromMilliseconds(50), deferredCatalog.RetryAfter);
+        Assert.Single(handler.ApiRequests);
+        Assert.True(coordinator.Snapshot.IsCoolingDown);
+        Assert.Equal("QUOTA_EXCEEDED", coordinator.Snapshot.Reason);
+
+        clock.Advance(TimeSpan.FromHours(2));
+        Assert.Null(coordinator.Snapshot.Reason);
+        Assert.Equal(0, coordinator.Snapshot.Waiting);
+        var recovered = await account.GetLikedSongsAsync();
+        Assert.Equal(0, recovered.Total);
+        Assert.Equal(2, handler.ApiRequests.Count);
+        Assert.False(coordinator.Snapshot.IsCoolingDown);
+        Assert.Null(coordinator.Snapshot.Reason);
+    }
+
+    [Fact]
+    public async Task Playlist_snapshot_throws_when_second_page_fails_after_retries()
+    {
+        await using var db = CreateDb();
+        SeedConnectedSettings(db);
+        var clock = new AdvancingTimeProvider(new DateTimeOffset(2026, 11, 26, 12, 0, 0, TimeSpan.Zero));
+        var options = CreateSpotifyOptions(maxInlineSeconds: 30);
+        var coordinator = new SpotifyRequestCoordinator(options, clock);
+        var handler = new CoordinatedSpotifyHandler(clock)
+        {
+            ApiResponse = (_, attempt) => attempt == 1
+                ? Json(HttpStatusCode.OK, """{"items":[{"id":"first","name":"First","description":null,"images":[],"items":{"total":1}}],"next":"https://api.spotify.com/v1/me/playlists?offset=50"}""")
+                : Json(HttpStatusCode.BadGateway, "gateway unavailable")
+        };
+        var service = CreateService(db, handler, coordinator: coordinator, timeProvider: clock);
+
+        var snapshot = service.GetPlaylistsAsync();
+        for (var step = 0; step < 10 && !snapshot.IsCompleted; step++)
+        {
+            await WaitUntilAsync(() => clock.PendingTimerCount > 0 || snapshot.IsCompleted);
+            if (snapshot.IsCompleted) break;
+            clock.Advance(TimeSpan.FromSeconds(10));
+            await Task.Yield();
+        }
+
+        await Assert.ThrowsAsync<HttpRequestException>(() => snapshot);
+        Assert.Equal(5, handler.ApiRequests.Count); // first page plus all four attempts for page two
     }
 
     [Fact]
@@ -429,6 +551,38 @@ public class SpotifyApiServiceTests
         return new MusicHoarderDbContext(options);
     }
 
+    private static IOptions<MusicEnricherOptions> CreateSpotifyOptions(int maxInlineSeconds) =>
+        Microsoft.Extensions.Options.Options.Create(new MusicEnricherOptions
+        {
+            SourceDirectory = "/s",
+            DestinationDirectory = "/d",
+            SpotifyApiRequestsPerSecond = 20,
+            SpotifyApiMaxInlineRetryAfterSeconds = maxInlineSeconds
+        });
+
+    private static SpotifyClientCredentialsClient CreateCatalogClient(
+        HttpMessageHandler handler,
+        SpotifyRequestCoordinator coordinator,
+        TimeProvider time,
+        IOptions<MusicEnricherOptions> options) =>
+        new(new HttpClient(handler), new MemoryCache(new MemoryCacheOptions()), options,
+            NullLogger<SpotifyClientCredentialsClient>.Instance, time, coordinator);
+
+    private static HttpResponseMessage Json(HttpStatusCode status, string body) => new(status)
+    {
+        Content = new StringContent(body, System.Text.Encoding.UTF8, "application/json")
+    };
+
+    private static async Task WaitUntilAsync(Func<bool> condition)
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+        while (!condition())
+        {
+            timeout.Token.ThrowIfCancellationRequested();
+            await Task.Yield();
+        }
+    }
+
     private static void SeedConnectedSettings(MusicHoarderDbContext db)
     {
         db.SpotifySettings.Add(new SpotifySettings
@@ -552,6 +706,123 @@ public class SpotifyApiServiceTests
             }
 
             return Task.FromResult(response);
+        }
+    }
+
+    private sealed class CoordinatedSpotifyHandler(AdvancingTimeProvider clock) : HttpMessageHandler
+    {
+        private readonly object _gate = new();
+        private readonly TaskCompletionSource<HttpResponseMessage> _firstApiResponse = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly List<RecordedApiRequest> _apiRequests = [];
+        private int _apiAttempt;
+
+        public bool GateFirstApiResponse { get; init; }
+        public TaskCompletionSource FirstApiRequest { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public Func<HttpRequestMessage, int, HttpResponseMessage>? ApiResponse { get; init; }
+        public IReadOnlyList<RecordedApiRequest> ApiRequests { get { lock (_gate) return _apiRequests.ToArray(); } }
+
+        public void ReleaseFirstApiResponse(HttpStatusCode status, string body, TimeSpan retryAfter)
+        {
+            var response = Json(status, body);
+            response.Headers.RetryAfter = new System.Net.Http.Headers.RetryConditionHeaderValue(retryAfter);
+            _firstApiResponse.TrySetResult(response);
+        }
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            if (request.Method == HttpMethod.Post)
+                return Json(HttpStatusCode.OK, "{\"access_token\":\"catalog-token\",\"token_type\":\"Bearer\",\"expires_in\":3600}");
+
+            var attempt = Interlocked.Increment(ref _apiAttempt);
+            var recorded = new RecordedApiRequest(request.RequestUri!.ToString(), clock.GetUtcNow(), HttpStatusCode.OK);
+            lock (_gate) _apiRequests.Add(recorded);
+            FirstApiRequest.TrySetResult();
+
+            HttpResponseMessage response;
+            if (GateFirstApiResponse && attempt == 1)
+                response = await _firstApiResponse.Task.WaitAsync(cancellationToken);
+            else if (ApiResponse is not null)
+                response = ApiResponse(request, attempt);
+            else if (request.RequestUri.AbsolutePath.EndsWith("/me/tracks", StringComparison.Ordinal))
+                response = Json(HttpStatusCode.OK, "{\"total\":0,\"items\":[]}");
+            else if (request.RequestUri.AbsolutePath.EndsWith("/me/playlists", StringComparison.Ordinal))
+                response = Json(HttpStatusCode.OK, "{\"items\":[],\"next\":null}");
+            else
+                response = Json(HttpStatusCode.OK, "{\"id\":\"catalog-track\"}");
+
+            recorded.Status = response.StatusCode;
+            return response;
+        }
+    }
+
+    private sealed class RecordedApiRequest(string url, DateTimeOffset at, HttpStatusCode status)
+    {
+        public string Url { get; } = url;
+        public DateTimeOffset At { get; } = at;
+        public HttpStatusCode Status { get; set; } = status;
+    }
+
+    /// <summary>Advances clock time and fires registered timers deterministically for Task.Delay.</summary>
+    private sealed class AdvancingTimeProvider(DateTimeOffset now) : TimeProvider
+    {
+        private readonly object _gate = new();
+        private readonly HashSet<AdvancingTimer> _timers = [];
+        private DateTimeOffset _now = now;
+
+        public override DateTimeOffset GetUtcNow() { lock (_gate) return _now; }
+
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        {
+            var timer = new AdvancingTimer(this, callback, state);
+            timer.Change(dueTime, period);
+            return timer;
+        }
+
+        public int PendingTimerCount { get { lock (_gate) return _timers.Count(timer => timer.DueAt is not null); } }
+
+        public async Task WaitForTimerAsync() => await WaitUntilAsync(() => PendingTimerCount > 0);
+
+        public void Advance(TimeSpan by)
+        {
+            AdvancingTimer[] due;
+            lock (_gate)
+            {
+                _now += by;
+                due = _timers.Where(timer => timer.DueAt is { } dueAt && dueAt <= _now).ToArray();
+                foreach (var timer in due)
+                    timer.RescheduleAfterFire(_now);
+            }
+            foreach (var timer in due)
+                timer.Fire();
+        }
+
+        private bool Change(AdvancingTimer timer, TimeSpan dueTime, TimeSpan period)
+        {
+            lock (_gate)
+            {
+                if (timer.IsDisposed) return false;
+                timer.Period = period;
+                timer.DueAt = dueTime == Timeout.InfiniteTimeSpan ? null : _now + (dueTime < TimeSpan.Zero ? TimeSpan.Zero : dueTime);
+                _timers.Add(timer);
+                return true;
+            }
+        }
+
+        private void Remove(AdvancingTimer timer)
+        {
+            lock (_gate) _timers.Remove(timer);
+        }
+
+        private sealed class AdvancingTimer(AdvancingTimeProvider owner, TimerCallback callback, object? state) : ITimer
+        {
+            public DateTimeOffset? DueAt { get; set; }
+            public TimeSpan Period { get; set; }
+            public bool IsDisposed { get; private set; }
+            public bool Change(TimeSpan dueTime, TimeSpan period) => owner.Change(this, dueTime, period);
+            public void Dispose() { IsDisposed = true; owner.Remove(this); }
+            public ValueTask DisposeAsync() { Dispose(); return ValueTask.CompletedTask; }
+            public void Fire() { if (!IsDisposed) callback(state); }
+            public void RescheduleAfterFire(DateTimeOffset now) => DueAt = Period == Timeout.InfiniteTimeSpan || Period <= TimeSpan.Zero ? null : now + Period;
         }
     }
 
