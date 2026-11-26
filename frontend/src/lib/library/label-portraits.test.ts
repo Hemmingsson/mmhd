@@ -22,7 +22,7 @@ describe('label portrait lookups', () => {
     const fetchPage = vi
       .fn()
       .mockResolvedValueOnce(page(['A Label']))
-      .mockResolvedValueOnce(page(['A Label', 'A Label']))
+      .mockResolvedValueOnce(page(['Duplicate', 'Duplicate']))
       .mockResolvedValueOnce(page(['A Label'], 201));
     const loader = createLabelPortraitLoader(fetchPage);
 

@@ -58,6 +58,7 @@ describe('large artist grid', () => {
         return 0;
       }
     });
+    const mountStartedAt = performance.now();
     const component = mount(LibraryArtistsGridV2, {
       target: viewport,
       props: {
@@ -73,6 +74,7 @@ describe('large artist grid', () => {
       '[large-grid-fixture] initial',
       JSON.stringify({
         items: 5000,
+        mountMs: Number((performance.now() - mountStartedAt).toFixed(1)),
         cards: firstCards.length,
         images: firstImages.length,
         mountedRows: viewport.querySelectorAll('[data-index]').length,
