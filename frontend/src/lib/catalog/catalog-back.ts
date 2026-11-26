@@ -7,9 +7,9 @@ import { tabMemory } from '#lib/stores/tab-memory.svelte.ts';
 export function catalogToolbarBack(
   compact: boolean,
   url: ReadonlyURL,
-  user: SessionUser,
+  user: SessionUser | undefined,
   fallback: NavBack
 ): NavBack | undefined {
-  if (compact) return undefined;
+  if (compact || !user) return undefined;
   return tabMemory.backTarget(url, user) ?? fallback;
 }

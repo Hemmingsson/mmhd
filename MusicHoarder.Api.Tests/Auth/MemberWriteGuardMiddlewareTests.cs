@@ -58,16 +58,6 @@ public class MemberWriteGuardMiddlewareTests
         Assert.Equal(StatusCodes.Status403Forbidden, ctx.Response.StatusCode);
     }
 
-    [Fact]
-    public async Task Member_still_cannot_reach_a_neighbouring_auth_write()
-    {
-        // Pins that widening the allowlist for `webauthn/register` did not open sibling auth writes.
-        var (ctx, nextCalled) = await InvokeAsync(Listener, "POST", "/api/auth/demo-login");
-
-        Assert.False(nextCalled());
-        Assert.Equal(StatusCodes.Status403Forbidden, ctx.Response.StatusCode);
-    }
-
     // --- Reads ---------------------------------------------------------------------------------
 
     [Theory]
@@ -96,6 +86,7 @@ public class MemberWriteGuardMiddlewareTests
     [InlineData("/api/invite/accept")]
     [InlineData("/api/auth/request-link")] // "Add an account" by email
     [InlineData("/api/auth/consume")]
+    [InlineData("/api/auth/demo-login")] // "Try the demo" while holding a member session (account switcher)
     public async Task Member_may_manage_their_own_session_without_any_capability(string path)
     {
         // These need no granted capability: they end the caller's own session or enrol a passkey

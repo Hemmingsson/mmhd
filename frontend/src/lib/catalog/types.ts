@@ -130,6 +130,8 @@ export type CatalogDiscographyItemDto = {
   catalogNumber: string | null;
   thumbnailUrl: string | null;
   owned: boolean;
+  /** Stable list identity from the API when master+role would collide in the UI. */
+  listKey?: string | null;
 };
 
 export type CatalogLabelCardDto = {
