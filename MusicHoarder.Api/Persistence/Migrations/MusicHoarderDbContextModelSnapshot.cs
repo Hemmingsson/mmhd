@@ -16,7 +16,7 @@ partial class MusicHoarderDbContextModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261126122908_DropOwnerLibraryIdentities";
+    public override string LastMigrationId => "20261126124509_CollapseCatalogReleaseClassifications";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -943,28 +943,6 @@ partial class MusicHoarderDbContextModelSnapshot : ModelSnapshot
                 b.ToTable("CatalogDiscographyEntries");
             });
 
-        modelBuilder.Entity("MusicHoarder.Api.Persistence.CatalogEditionGenre", b =>
-            {
-                b.Property<int>("ReleaseId")
-                    .HasColumnType("integer");
-
-                b.Property<int>("Sequence")
-                    .HasColumnType("integer");
-
-                b.Property<int?>("GenreId")
-                    .HasColumnType("integer");
-
-                b.Property<string>("Original")
-                    .IsRequired()
-                    .HasColumnType("text");
-
-                b.HasKey("ReleaseId", "Sequence");
-
-                b.HasIndex("GenreId");
-
-                b.ToTable("CatalogEditionGenres");
-            });
-
         modelBuilder.Entity("MusicHoarder.Api.Persistence.CatalogExternalId", b =>
             {
                 var id = b.Property<int>("Id")
@@ -1005,97 +983,6 @@ partial class MusicHoarderDbContextModelSnapshot : ModelSnapshot
                     .IsUnique();
 
                 b.ToTable("CatalogExternalIds");
-            });
-
-        modelBuilder.Entity("MusicHoarder.Api.Persistence.CatalogGenre", b =>
-            {
-                b.Property<int>("Id")
-                    .HasColumnType("integer");
-
-                b.Property<string>("Name")
-                    .IsRequired()
-                    .HasColumnType("text");
-
-                b.HasKey("Id");
-
-                b.ToTable("CatalogGenres");
-
-                b.HasData(
-                    new
-                    {
-                        Id = 1,
-                        Name = "Blues"
-                    },
-                    new
-                    {
-                        Id = 2,
-                        Name = "Brass & Military"
-                    },
-                    new
-                    {
-                        Id = 3,
-                        Name = "Children's"
-                    },
-                    new
-                    {
-                        Id = 4,
-                        Name = "Classical"
-                    },
-                    new
-                    {
-                        Id = 5,
-                        Name = "Electronic"
-                    },
-                    new
-                    {
-                        Id = 6,
-                        Name = "Folk, World, & Country"
-                    },
-                    new
-                    {
-                        Id = 7,
-                        Name = "Funk / Soul"
-                    },
-                    new
-                    {
-                        Id = 8,
-                        Name = "Hip Hop"
-                    },
-                    new
-                    {
-                        Id = 9,
-                        Name = "Jazz"
-                    },
-                    new
-                    {
-                        Id = 10,
-                        Name = "Latin"
-                    },
-                    new
-                    {
-                        Id = 11,
-                        Name = "Non-Music"
-                    },
-                    new
-                    {
-                        Id = 12,
-                        Name = "Pop"
-                    },
-                    new
-                    {
-                        Id = 13,
-                        Name = "Reggae"
-                    },
-                    new
-                    {
-                        Id = 14,
-                        Name = "Rock"
-                    },
-                    new
-                    {
-                        Id = 15,
-                        Name = "Stage & Screen"
-                    });
             });
 
         modelBuilder.Entity("MusicHoarder.Api.Persistence.CatalogIdentityDecision", b =>
@@ -1654,9 +1541,6 @@ partial class MusicHoarderDbContextModelSnapshot : ModelSnapshot
                 b.Property<string>("Released")
                     .HasMaxLength(32)
                     .HasColumnType("character varying(32)");
-
-                b.PrimitiveCollection<string[]>("SourceStyles")
-                    .HasColumnType("text[]");
 
                 b.Property<string>("Status")
                     .HasMaxLength(32)
@@ -4727,20 +4611,6 @@ partial class MusicHoarderDbContextModelSnapshot : ModelSnapshot
                 b.Navigation("Release");
             });
 
-        modelBuilder.Entity("MusicHoarder.Api.Persistence.CatalogEditionGenre", b =>
-            {
-                b.HasOne("MusicHoarder.Api.Persistence.CatalogGenre", null)
-                    .WithMany()
-                    .HasForeignKey("GenreId")
-                    .OnDelete(DeleteBehavior.Restrict);
-
-                b.HasOne("MusicHoarder.Api.Persistence.CatalogRelease", null)
-                    .WithMany("SourceGenres")
-                    .HasForeignKey("ReleaseId")
-                    .OnDelete(DeleteBehavior.Cascade)
-                    .IsRequired();
-            });
-
         modelBuilder.Entity("MusicHoarder.Api.Persistence.CatalogLabelSublabel", b =>
             {
                 b.HasOne("MusicHoarder.Api.Persistence.CatalogLabel", "Label")
@@ -5179,8 +5049,6 @@ partial class MusicHoarderDbContextModelSnapshot : ModelSnapshot
                 b.Navigation("Identifiers");
 
                 b.Navigation("Labels");
-
-                b.Navigation("SourceGenres");
 
                 b.Navigation("Styles");
 

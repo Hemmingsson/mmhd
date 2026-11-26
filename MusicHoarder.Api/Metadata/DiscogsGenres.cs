@@ -43,25 +43,10 @@ internal static partial class DiscogsGenres
         return dictionary;
     }
 
-    // Public identities. Keep assignments stable across vocabulary revisions.
-    internal static readonly IReadOnlyDictionary<string, int> GenreIds = new Dictionary<string, int>()
-    {
-        ["Blues"] = 1,
-        ["Brass & Military"] = 2,
-        ["Children's"] = 3,
-        ["Classical"] = 4,
-        ["Electronic"] = 5,
-        ["Folk, World, & Country"] = 6,
-        ["Funk / Soul"] = 7,
-        ["Hip Hop"] = 8,
-        ["Jazz"] = 9,
-        ["Latin"] = 10,
-        ["Non-Music"] = 11,
-        ["Pop"] = 12,
-        ["Reggae"] = 13,
-        ["Rock"] = 14,
-        ["Stage & Screen"] = 15,
-    };
+    /// <summary>Stable Discogs genre ids — one-based index in <c>discogs-taxonomy.json</c> <c>genres</c>.</summary>
+    internal static readonly IReadOnlyDictionary<string, int> GenreIds =
+        Data.Genres.Select((name, index) => new KeyValuePair<string, int>(name, index + 1))
+            .ToDictionary(static pair => pair.Key, static pair => pair.Value);
 
     public static Catalog.CatalogClassification Classify(string original, string source, string field)
     {

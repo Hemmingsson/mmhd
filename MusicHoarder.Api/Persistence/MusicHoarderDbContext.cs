@@ -202,15 +202,6 @@ public class MusicHoarderDbContext : DbContext
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         base.OnModelCreating(modelBuilder);
-        var genre = modelBuilder.Entity<CatalogGenre>();
-        genre.ToTable("CatalogGenres");
-        genre.Property(g => g.Id).ValueGeneratedNever();
-        genre.HasData(Metadata.DiscogsGenres.GenreIds.Select(g => new CatalogGenre { Id = g.Value, Name = g.Key }));
-        var editionGenre = modelBuilder.Entity<CatalogEditionGenre>();
-        editionGenre.ToTable("CatalogEditionGenres");
-        editionGenre.HasKey(g => new { g.ReleaseId, g.Sequence });
-        editionGenre.HasOne<CatalogRelease>().WithMany(r => r.SourceGenres).HasForeignKey(g => g.ReleaseId);
-        editionGenre.HasOne<CatalogGenre>().WithMany().HasForeignKey(g => g.GenreId).OnDelete(DeleteBehavior.Restrict);
         var personalTags = modelBuilder.Entity<EditionPersonalTag>();
         personalTags.HasKey(t => new { t.UserId, t.ReleaseId, t.Term });
         personalTags.HasOne<User>().WithMany().HasForeignKey(t => t.UserId);

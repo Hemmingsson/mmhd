@@ -9,9 +9,9 @@ internal static class EditionClassifications
     internal static async Task<CatalogReleaseDetailDto> ReadAsync(MusicHoarderDbContext db, CatalogRelease release,
         CatalogReleaseDetailDto detail, CancellationToken ct)
     {
-        var styles = release.SourceStyles ?? detail.Styles;
-        // Rollback writers refresh snapshots and normalized joins, but leave SourceStyles alone.
-        // Check the snapshot even when joins match: normalization discards unknown styles.
+        var styles = detail.Styles;
+        // Rollback writers refresh snapshots and normalized joins. Check the snapshot even when joins match:
+        // normalization discards unknown styles.
         var payload = await db.CatalogRawSnapshots.AsNoTracking()
             .Where(s => s.ResourceKind == "release" && s.DiscogsId == release.DiscogsId)
             .OrderByDescending(s => s.FetchedAtUtc).ThenByDescending(s => s.Id)
@@ -22,7 +22,7 @@ internal static class EditionClassifications
             {
                 using var snapshot = JsonDocument.Parse(payload);
                 // A release snapshot from an old writer is a JSON object. Missing or null styles
-                // means no styles after that refresh — do not keep stale SourceStyles.
+                // means no styles after that refresh — do not keep stale join-backed styles.
                 if (snapshot.RootElement.ValueKind == JsonValueKind.Object &&
                     snapshot.RootElement.TryGetProperty("id", out _))
                 {
@@ -40,13 +40,8 @@ internal static class EditionClassifications
             catch (JsonException) { /* Unrecoverable snapshots keep the stored style fallback. */ }
         }
         var genres = CatalogDtoMapper.ParseDescriptions(release.GenresJson);
-        var mapped = await db.Set<CatalogEditionGenre>().AsNoTracking().Where(g => g.ReleaseId == release.Id)
-            .OrderBy(g => g.Sequence).ToListAsync(ct);
-        // An older writer can refresh the JSON without replacing the joins during rollback.
-        var mappedGenres = genres.SequenceEqual(mapped.Select(g => g.Original))
-            ? mapped.Select(g => Metadata.DiscogsGenres.Classify(g.Original, "Discogs", "genres") with { GenreId = g.GenreId })
-            : genres.Select(g => Metadata.DiscogsGenres.Classify(g, "Discogs", "genres"));
-        var classifications = mappedGenres
+        var classifications = genres
+            .Select(g => Metadata.DiscogsGenres.Classify(g, "Discogs", "genres"))
             .Concat(styles.Select(s => Metadata.DiscogsGenres.Classify(s, "Discogs", "styles")))
             .ToList();
         var local = await db.Songs.AsNoTracking()

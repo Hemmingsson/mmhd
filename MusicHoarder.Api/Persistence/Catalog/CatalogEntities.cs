@@ -252,8 +252,6 @@ public class CatalogRelease : CatalogResource
 
     /// <summary>Discogs' broad genres, kept losslessly and never shown as the genre (styles are).</summary>
     public string? GenresJson { get; set; }
-    public List<CatalogEditionGenre> SourceGenres { get; set; } = [];
-    public string[]? SourceStyles { get; set; }
 
     [MaxLength(1024)]
     public string? Thumb { get; set; }
@@ -623,17 +621,3 @@ public sealed class EditionPersonalTag
     [MaxLength(128)] public required string Term { get; set; }
 }
 
-public sealed class CatalogGenre
-{
-    public int Id { get; set; }
-    public required string Name { get; set; }
-}
-
-// An edition may repeat a spelling, or contain a term absent from the vocabulary.
-public sealed class CatalogEditionGenre
-{
-    public int ReleaseId { get; set; }
-    public int Sequence { get; set; }
-    public required string Original { get; set; }
-    public int? GenreId { get; set; }
-}

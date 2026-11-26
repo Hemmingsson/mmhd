@@ -309,7 +309,6 @@ public sealed partial class CatalogIngestor(
             .Include(r => r.Formats)
             .Include(r => r.Identifiers)
             .Include(r => r.Styles)
-            .Include(r => r.SourceGenres)
             .FirstOrDefaultAsync(r => r.DiscogsId == src.Id, ct);
 
         if (release is null)
@@ -329,16 +328,6 @@ public sealed partial class CatalogIngestor(
         release.Status = NullIfBlank(src.Status);
         release.Notes = NullIfBlank(src.Notes);
         release.GenresJson = SerializeJson(src.Genres);
-        release.SourceGenres.Clear();
-        foreach (var term in src.Genres ?? [])
-        {
-            release.SourceGenres.Add(new CatalogEditionGenre
-            {
-                Sequence = release.SourceGenres.Count, Original = term,
-                GenreId = Metadata.DiscogsGenres.Classify(term, "Discogs", "genres").GenreId
-            });
-        }
-        release.SourceStyles = src.Styles?.ToArray() ?? [];
         release.Thumb = NullIfBlank(src.Thumb) ?? FirstImageUri(src.Images);
         release.FormatSummary = BuildFormatSummary(src.Formats);
         release.LabelSummary = BuildLabelSummary(src.Labels);
