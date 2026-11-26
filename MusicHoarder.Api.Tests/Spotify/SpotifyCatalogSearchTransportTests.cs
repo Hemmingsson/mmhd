@@ -127,7 +127,7 @@ public class SpotifyCatalogSearchTransportTests
 
         // Four attempts (one initial + three retries), the header's delay carried on the exception.
         Assert.Equal(5, handler.SendCount);
-        Assert.Equal(TimeSpan.Zero, ex.RetryAfter);
+        Assert.Equal(TimeSpan.FromSeconds(5), ex.RetryAfter);
     }
 
     [Fact]

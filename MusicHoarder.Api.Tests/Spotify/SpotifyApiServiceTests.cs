@@ -8,6 +8,7 @@ using MusicHoarder.Api.Options;
 using MusicHoarder.Api.Persistence;
 using MusicHoarder.Api.Spotify;
 using MusicHoarder.Api.Tests.Auth;
+using MusicHoarder.Api.Tests.Playback;
 
 namespace MusicHoarder.Api.Tests.Spotify;
 
@@ -21,6 +22,35 @@ public class SpotifyApiServiceTests
 
         await Assert.ThrowsAsync<SpotifyNotConnectedException>(
             () => service.GetLikedSongsAsync());
+    }
+
+    [Fact]
+    public async Task GetLikedSongs_WhenCatalogOpensLongSharedCooldown_ThrowsAccountRateLimitWithoutSendingRequest()
+    {
+        await using var db = CreateDb();
+        SeedConnectedSettings(db);
+        var clock = new ManualTimeProvider(new DateTimeOffset(2026, 11, 26, 12, 0, 0, TimeSpan.Zero));
+        var enricherOptions = Microsoft.Extensions.Options.Options.Create(new MusicEnricherOptions
+        {
+            SourceDirectory = "/s",
+            DestinationDirectory = "/d",
+            SpotifyApiRequestsPerSecond = 20,
+            SpotifyApiMaxInlineRetryAfterSeconds = 30
+        });
+        var coordinator = new SpotifyRequestCoordinator(enricherOptions, clock);
+        using var quota = new HttpResponseMessage(HttpStatusCode.TooManyRequests);
+        quota.Headers.RetryAfter = new System.Net.Http.Headers.RetryConditionHeaderValue(TimeSpan.FromHours(2));
+        quota.Content = new StringContent("{\"error\":{\"reason\":\"QUOTA_EXCEEDED\"}}");
+        await coordinator.RegisterRateLimitAsync(quota, "albums", "client_credentials", CancellationToken.None);
+        var handler = new RequestCapturingHandler(HttpStatusCode.OK, "{}");
+        var service = CreateService(db, handler, coordinator: coordinator, timeProvider: clock);
+
+        var exception = await Assert.ThrowsAsync<SpotifyRateLimitException>(() => service.GetLikedSongsAsync());
+
+        Assert.Equal(HttpStatusCode.TooManyRequests, exception.StatusCode);
+        Assert.Equal(TimeSpan.FromHours(2), exception.RetryAfter);
+        Assert.Equal(0, handler.SendCount);
+        Assert.Null(handler.LastRequestUrl);
     }
 
     [Fact]
@@ -417,7 +447,9 @@ public class SpotifyApiServiceTests
     private static SpotifyApiService CreateService(
         MusicHoarderDbContext db,
         HttpMessageHandler? apiHandler = null,
-        HttpMessageHandler? oauthHandler = null)
+        HttpMessageHandler? oauthHandler = null,
+        SpotifyRequestCoordinator? coordinator = null,
+        TimeProvider? timeProvider = null)
     {
         var scopeFactory = new SpotifyScopeFactory(db);
         var oauthHttpClient = new HttpClient(oauthHandler ?? new FakeHttpHandler(HttpStatusCode.OK, "{}"));
@@ -434,9 +466,9 @@ public class SpotifyApiServiceTests
             SourceDirectory = "/s",
             DestinationDirectory = "/d",
         });
-        var time = TimeProvider.System;
+        var time = timeProvider ?? TimeProvider.System;
         return new SpotifyApiService(scopeFactory, oauthService, apiHttpClient, cache, ownerLookup, enricherOpts, logger,
-            new SpotifyRequestCoordinator(enricherOpts, time), time);
+            coordinator ?? new SpotifyRequestCoordinator(enricherOpts, time), time);
     }
 
     private sealed class FakeHttpHandler(
@@ -459,9 +491,11 @@ public class SpotifyApiServiceTests
         string responseBody) : HttpMessageHandler
     {
         public string? LastRequestUrl { get; private set; }
+        public int SendCount { get; private set; }
 
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
+            SendCount++;
             LastRequestUrl = request.RequestUri?.ToString();
             return Task.FromResult(new HttpResponseMessage(statusCode)
             {

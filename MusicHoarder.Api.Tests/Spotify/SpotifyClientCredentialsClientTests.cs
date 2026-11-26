@@ -232,7 +232,7 @@ public class SpotifyClientCredentialsClientTests
         var ex = await Assert.ThrowsAsync<ProviderRateLimitedException>(
             () => CreateClient(handler).GetJsonAsync("cid", "sec", Url, CancellationToken.None));
 
-        Assert.Equal(TimeSpan.Zero, ex.RetryAfter);
+        Assert.Equal(TimeSpan.FromSeconds(5), ex.RetryAfter);
         Assert.Equal(5, handler.SendCount);
     }
 
@@ -322,17 +322,19 @@ public class SpotifyClientCredentialsClientTests
     }
 
     [Fact]
-    public async Task GetJsonAsync_RetryAfterAtTheInlineCap_IsStillWaitedOut()
+    public async Task GetJsonAsync_NonPositiveRetryAfter_UsesFallbackAndDefersWhenFallbackExceedsInlineCap()
     {
         var handler = new ScriptedHttpHandler();
         handler.EnqueueToken();
         handler.Enqueue(HttpStatusCode.TooManyRequests, retryAfter: TimeSpan.Zero);
         handler.EnqueueJson("""{"ok":true}""");
 
-        var json = await CreateClient(handler, maxInlineRetryAfterSeconds: 0)
-            .GetJsonAsync("cid", "sec", AlbumUrl, CancellationToken.None);
+        var ex = await Assert.ThrowsAsync<ProviderRateLimitedException>(() =>
+            CreateClient(handler, maxInlineRetryAfterSeconds: 0)
+                .GetJsonAsync("cid", "sec", AlbumUrl, CancellationToken.None));
 
-        Assert.Equal("""{"ok":true}""", json);
+        Assert.Equal(TimeSpan.FromSeconds(5), ex.RetryAfter);
+        Assert.Equal(2, handler.SendCount);
     }
 
     [Theory]
