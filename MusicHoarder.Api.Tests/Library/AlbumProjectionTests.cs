@@ -238,11 +238,11 @@ public class AlbumProjectionTests
         // Per-song enrichment means one track often knows the label and its siblings do not.
         var album = Group(
             Song(id: 1),
-            Song(id: 2, genre: "Hip Hop", label: "Roc-A-Fella", catalogNumber: "B0014695-02",
+            Song(id: 2, genre: "Rock; Hip-Hop; Desert Blues", label: "Roc-A-Fella", catalogNumber: "B0014695-02",
                 upc: "602527549293", releaseDate: "2010-11-22", musicBrainzReleaseId: "mbid-1"),
-            Song(id: 3, genre: "Rap / Ambient, Jungle", label: "Def Jam", musicBrainzReleaseId: "mbid-2")).Single();
+            Song(id: 3, genre: "Rock; Hip Hop; Desert Blues; Ambient", label: "Def Jam", musicBrainzReleaseId: "mbid-2")).Single();
 
-        Assert.Equal("Ambient; Jungle", album.Genre);
+        Assert.Equal("Rock; Hip Hop; Desert Blues; Ambient", album.Genre);
         Assert.Equal("Roc-A-Fella", album.Label);
         Assert.Equal("B0014695-02", album.CatalogNumber);
         Assert.Equal("602527549293", album.Upc);

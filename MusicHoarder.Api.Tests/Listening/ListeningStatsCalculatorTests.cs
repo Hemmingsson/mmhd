@@ -120,7 +120,22 @@ public class ListeningStatsCalculatorTests
         ]);
 
         Assert.Equal(("Drum n Bass", 2), (stats.TopGenres[0].Name, stats.TopGenres[0].Streams));
-        Assert.Equal("Techno", stats.TopGenres[1].Name);
+        Assert.Equal("Hip Hop", stats.TopGenres[1].Name);
+        Assert.Equal("Techno", stats.TopGenres[2].Name);
+    }
+
+    [Fact]
+    public void Genres_include_broad_genres_and_curated_free_text()
+    {
+        var day = Now.AddDays(-1);
+        var stats = Compute([
+            Play(1, day, genre: "Rock; Hip-Hop; Desert Blues"),
+            Play(2, day.AddHours(1), genre: "Rock; Hip Hop; Desert Blues"),
+        ]);
+
+        Assert.Equal(
+            [("Desert Blues", 2), ("Hip Hop", 2), ("Rock", 2)],
+            stats.TopGenres.Select(g => (g.Name, g.Streams)));
     }
 
     [Fact]

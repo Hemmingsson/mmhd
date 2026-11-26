@@ -429,7 +429,8 @@ internal static class AlbumProjection
             TrackCount = TrackCount,
             DurationSeconds = DurationSeconds,
             ByteSize = ByteSize,
-            Genre = Metadata.MultiValue.Join(Tracks.SelectMany(track => Metadata.DiscogsGenres.Tags(track.Genre)).Distinct()),
+            Genre = Metadata.MultiValue.Join(
+                Tracks.SelectMany(track => Metadata.DiscogsGenres.GenreTerms(track.Genre)).Distinct()),
             Label = Label,
             CatalogNumber = CatalogNumber,
             Upc = Upc,
