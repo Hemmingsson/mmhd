@@ -1,3 +1,4 @@
+using Microsoft.EntityFrameworkCore;
 using MusicHoarder.Api.Persistence;
 
 namespace MusicHoarder.Api.Tests.Persistence;
@@ -252,6 +253,56 @@ public class SongMetadataLyricsRecheckTests
 
         song.SetOfficialLyricsText("[00:01.00]a line", "a line");
         Assert.NotEqual(first, song.LyricsTextChangedAtUtc);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(5)]
+    [InlineData(9)]
+    public void Changed_words_advance_past_the_postgres_precision_boundary(int previousOffsetTicks)
+    {
+        var persistedBoundary = new DateTime(2026, 8, 3, 12, 0, 0, DateTimeKind.Utc);
+        var previous = persistedBoundary.AddTicks(previousOffsetTicks);
+        var song = NewSong();
+        song.LyricsTextChangedAtUtc = previous;
+
+        song.SetOfficialLyricsTextAt(null, "changed words", previous.AddTicks(4));
+
+        Assert.Equal(persistedBoundary.AddTicks(10), song.LyricsTextChangedAtUtc);
+    }
+
+    [PostgresFact]
+    public async Task Changed_words_remain_newer_than_the_transcription_stamp_after_postgres_roundtrip()
+    {
+        await using var database = await PostgresTestDatabase.CreateAsync();
+        var now = DateTime.UtcNow;
+        var previous = new DateTime(now.Ticks - now.Ticks % 10, DateTimeKind.Utc);
+        int songId;
+
+        await using (var db = database.NewContext())
+        {
+            var song = NewSong();
+            song.PlainLyrics = "original words";
+            song.LyricsTextChangedAtUtc = previous;
+            song.TranscriptionWordsStampUtc = previous;
+            db.Songs.Add(song);
+            await db.SaveChangesAsync();
+            songId = song.Id;
+        }
+
+        await using (var db = database.NewContext())
+        {
+            var song = await db.Songs.SingleAsync(s => s.Id == songId);
+            song.SetOfficialLyricsTextAt(null, "corrected words", previous.AddTicks(5));
+            await db.SaveChangesAsync();
+        }
+
+        await using (var db = database.NewContext())
+        {
+            var song = await db.Songs.AsNoTracking().SingleAsync(s => s.Id == songId);
+            Assert.Equal(previous.AddTicks(10), song.LyricsTextChangedAtUtc);
+            Assert.NotEqual(song.LyricsTextChangedAtUtc, song.TranscriptionWordsStampUtc);
+        }
     }
 
     [Fact]

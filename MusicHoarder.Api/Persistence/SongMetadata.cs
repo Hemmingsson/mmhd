@@ -1348,6 +1348,9 @@ public class SongMetadata
     /// through here, so a change is never missed by the AI sync pass, which re-times the song when it sees one.
     /// </summary>
     public void SetOfficialLyricsText(string? syncedLyrics, string? plainLyrics)
+        => SetOfficialLyricsTextAt(syncedLyrics, plainLyrics, DateTime.UtcNow);
+
+    internal void SetOfficialLyricsTextAt(string? syncedLyrics, string? plainLyrics, DateTime nowUtc)
     {
         var previousPlain = PlainLyrics;
         var previousSynced = SyncedLyrics;
@@ -1359,12 +1362,16 @@ public class SongMetadata
             return;
 
         // A new LRC counts as much as new words: a transcription aligned before it must not be shown over it.
-        // This is a version stamp compared for equality, so keep it strictly advancing even when two
-        // updates land inside one host clock tick. PostgreSQL stores timestamps at microsecond precision.
-        var changedAtUtc = DateTime.UtcNow;
-        if (LyricsTextChangedAtUtc is { } previous && changedAtUtc <= previous)
-            changedAtUtc = previous.AddTicks(10);
-        LyricsTextChangedAtUtc = changedAtUtc;
+        // This is a version stamp compared for equality. Npgsql persists timestamps at microsecond
+        // precision, so advance the persisted value, not merely the in-memory ticks.
+        var persistedNowTicks = nowUtc.Ticks - nowUtc.Ticks % 10;
+        if (LyricsTextChangedAtUtc is { } previous)
+        {
+            var persistedPreviousTicks = previous.Ticks - previous.Ticks % 10;
+            if (persistedNowTicks <= persistedPreviousTicks)
+                persistedNowTicks = persistedPreviousTicks + 10;
+        }
+        LyricsTextChangedAtUtc = new DateTime(persistedNowTicks, DateTimeKind.Utc);
 
         // An AI version shown because it was the official words re-timed is a timing of the old text now. The
         // new text is shown instead until it is re-timed (or, for a new LRC, for good).
