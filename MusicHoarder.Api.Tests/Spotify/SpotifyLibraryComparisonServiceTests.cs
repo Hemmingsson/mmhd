@@ -437,6 +437,7 @@ public class SpotifyLibraryComparisonServiceTests
         var options = Microsoft.Extensions.Options.Options.Create(new SpotifyOptions { AutoLikeMatchedSongs = autoLike });
         return new SpotifyLibraryComparisonService(
             spotifyApi,
+            new SpotifyCollectionReadService(spotifyApi, TimeProvider.System),
             scopeFactory,
             new TestOwnerLookupService(),
             navidrome ?? new RecordingLikeEnqueuer(),

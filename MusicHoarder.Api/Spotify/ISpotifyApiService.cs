@@ -2,6 +2,7 @@ namespace MusicHoarder.Api.Spotify;
 
 public interface ISpotifyApiService
 {
+    Task<string?> GetAccountRevisionAsync(CancellationToken ct = default) => Task.FromResult<string?>(null);
     Task<SpotifyLikedSongsResponse> GetLikedSongsAsync(int offset = 0, int limit = 50, CancellationToken ct = default);
     Task<SpotifyPlaylistsResponse> GetPlaylistsAsync(CancellationToken ct = default);
     Task<SpotifyPlaylistTracksResponse> GetPlaylistTracksAsync(string playlistId, int offset = 0, int limit = 50, CancellationToken ct = default);
@@ -57,7 +58,8 @@ public record SpotifyPlaylistItem(
     string? Description,
     string? ImageUrl,
     int TrackCount,
-    string? OwnerName);
+    string? OwnerName,
+    string? SnapshotId = null);
 
 public record SpotifyPlaylistsResponse(
     IReadOnlyList<SpotifyPlaylistItem> Items);

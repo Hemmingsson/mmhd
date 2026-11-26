@@ -429,6 +429,22 @@ public class SpotifyApiServiceTests
     }
 
     [Fact]
+    public async Task GetPlaylist_ReadsSnapshotIdForCollectionVersionChecks()
+    {
+        await using var db = CreateDb();
+        SeedConnectedSettings(db);
+        var response = """{"id":"playlist123","name":"Road trip","snapshot_id":"snap-42","items":{"total":2}}""";
+        var handler = new RequestCapturingHandler(HttpStatusCode.OK, response);
+        var service = CreateService(db, handler);
+
+        var lookup = await service.GetPlaylistAsync("playlist123");
+
+        Assert.True(lookup.Found);
+        Assert.Equal("snap-42", lookup.Playlist?.SnapshotId);
+        Assert.Contains("snapshot_id", handler.LastRequestUrl);
+    }
+
+    [Fact]
     public async Task GetPlaylistTracks_WhenNotConnected_ThrowsSpotifyNotConnectedException()
     {
         await using var db = CreateDb();

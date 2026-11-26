@@ -55,9 +55,9 @@ public class WishlistSource
     public string? YouTubePlaylistId { get; set; }
 
     /// <summary>
-    /// The remote tracklist's fingerprint from the last complete read: Deezer's playlist checksum, or an
-    /// archived Spotify playlist's snapshot id. When it matches the current one the sync skips the read
-    /// (nothing changed).
+    /// The remote tracklist's fingerprint from the last complete read: Deezer's checksum, an archived
+    /// Spotify snapshot id, or a hash of the connected account revision + playlist snapshot id. When it
+    /// matches the current collection the sync can skip reading its tracks.
     /// </summary>
     [MaxLength(128)]
     public string? RemoteChecksum { get; set; }

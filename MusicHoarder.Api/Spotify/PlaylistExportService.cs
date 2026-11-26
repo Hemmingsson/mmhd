@@ -50,6 +50,7 @@ public interface IPlaylistExportService
 
 public sealed class PlaylistExportService(
     ISpotifyApiService spotifyApi,
+    SpotifyCollectionReadService collectionReads,
     ISpotifyLibraryComparisonService comparison,
     IServiceScopeFactory scopeFactory,
     IOwnerLookupService ownerLookup,
@@ -148,10 +149,10 @@ public sealed class PlaylistExportService(
                 name = "Liked Songs";
             }
 
-            IReadOnlyList<SpotifyTrackItem> tracks;
+            SpotifyCollectionSnapshot snapshot;
             try
             {
-                tracks = await FetchTracksAsync(sub.Kind, sub.SpotifyPlaylistId, ct);
+                snapshot = await FetchTracksAsync(sub.Kind, sub.SpotifyPlaylistId, ct);
             }
             catch (HttpRequestException ex)
             {
@@ -161,7 +162,13 @@ public sealed class PlaylistExportService(
                 continue;
             }
 
-            var collection = new ExportCollection(sub.Kind, sub.SpotifyPlaylistId, name, tracks);
+            if (!snapshot.IsComplete)
+            {
+                logger.LogInformation("Spotify collection {Name} is incomplete; preserving its existing export", name);
+                continue;
+            }
+
+            var collection = new ExportCollection(sub.Kind, sub.SpotifyPlaylistId, name, snapshot.Items);
             var (total, matched, summary) = await ExportCollectionAsync(collection, playlistsDir, usedFileNames, ct);
             totalTracks += total;
             matchedTracks += matched;
@@ -247,9 +254,8 @@ public sealed class PlaylistExportService(
 
     /// <summary>
     /// Looks up a subscribed playlist that <c>/me/playlists</c> did not list. Returns it when Spotify
-    /// still serves it, so it keeps syncing. Drops the subscription (row and file) only on Spotify's
-    /// definite "not found" (a 404), and returns null. Any other failure keeps the subscription and
-    /// its current file, skips it for this run, and also returns null.
+    /// still serves it, so it keeps syncing. Spotify uses 404 for both missing and inaccessible
+    /// playlists, so a failed lookup preserves the subscription and its current file.
     /// </summary>
     private async Task<SpotifyPlaylistItem?> ConfirmPlaylistAsync(Subscription sub, CancellationToken ct)
     {
@@ -274,9 +280,8 @@ public sealed class PlaylistExportService(
             return lookup.Playlist;
         }
 
-        await UnsubscribeAsync(sub.Id, ct);
         logger.LogWarning(
-            "Removed subscription for playlist Spotify reports as not found: {Name} ({PlaylistId})",
+            "Could not confirm subscribed playlist {Name} ({PlaylistId}); keeping it and skipping this run",
             sub.Name, sub.SpotifyPlaylistId);
         return null;
     }
@@ -313,18 +318,15 @@ public sealed class PlaylistExportService(
             .ToListAsync(ct);
     }
 
-    private async Task<IReadOnlyList<SpotifyTrackItem>> FetchTracksAsync(
+    private Task<SpotifyCollectionSnapshot> FetchTracksAsync(
         ExportedPlaylistKind kind, string? spotifyPlaylistId, CancellationToken ct)
     {
         // Liked Songs: Spotify returns /me/tracks newest-first, which is the requested "liked-date
         // descending" order, so no re-sort is needed.
         if (kind == ExportedPlaylistKind.LikedSongs)
-            return await PageAllAsync(
-                (offset, ct2) => spotifyApi.GetLikedSongsAsync(offset, 50, ct2), r => (r.Items, r.Total), ct);
+            return collectionReads.ReadLikedSongsAsync(ownerLookup.OwnerUserId, ct);
 
-        return await PageAllAsync(
-            (offset, ct2) => spotifyApi.GetPlaylistTracksAsync(spotifyPlaylistId!, offset, 50, ct2),
-            r => (r.Items, r.Total), ct);
+        return collectionReads.ReadPlaylistAsync(ownerLookup.OwnerUserId, spotifyPlaylistId!, ct);
     }
 
     private sealed record ExportCollection(
@@ -349,27 +351,6 @@ public sealed class PlaylistExportService(
 
         return (collection.Tracks.Count, entries.Count, new ExportedPlaylistSummary(
             collection.Kind.ToString(), collection.Name, filePath, collection.Tracks.Count, entries.Count));
-    }
-
-    private static async Task<List<SpotifyTrackItem>> PageAllAsync<TResponse>(
-        Func<int, CancellationToken, Task<TResponse>> fetchPage,
-        Func<TResponse, (IReadOnlyList<SpotifyTrackItem> Items, int Total)> select,
-        CancellationToken ct)
-    {
-        var all = new List<SpotifyTrackItem>();
-        var offset = 0;
-        while (true)
-        {
-            var page = await fetchPage(offset, ct);
-            var (items, total) = select(page);
-            if (items.Count == 0)
-                break;
-            all.AddRange(items);
-            offset += items.Count;
-            if (offset >= total)
-                break;
-        }
-        return all;
     }
 
     /// <summary>

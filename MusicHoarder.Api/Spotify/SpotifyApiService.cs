@@ -1,5 +1,7 @@
 using System.Net;
 using System.Net.Http.Headers;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Caching.Memory;
@@ -24,9 +26,24 @@ public class SpotifyApiService(
     TimeProvider time) : ISpotifyApiService
 {
     private const string BaseUrl = "https://api.spotify.com/v1";
-    private const string PlaylistsCacheKey = "spotify_playlists";
     private static readonly TimeSpan PlaylistsCacheTtl = TimeSpan.FromSeconds(60);
     private const int MaxRetries = 3;
+
+    public async Task<string?> GetAccountRevisionAsync(CancellationToken ct = default)
+    {
+        using var scope = scopeFactory.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<MusicHoarderDbContext>();
+        var ownerId = ownerLookup.OwnerUserId;
+        var settings = await db.SpotifySettings.IgnoreQueryFilters()
+            .AsNoTracking()
+            .Where(s => s.OwnerUserId == ownerId)
+            .Select(s => new { s.ConnectedAtUtc, s.RefreshToken })
+            .FirstOrDefaultAsync(ct);
+        if (settings?.RefreshToken is not { Length: > 0 } refreshToken)
+            return null;
+        var tokenHash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(refreshToken)));
+        return $"{settings.ConnectedAtUtc:O}:{tokenHash}";
+    }
 
     public async Task<SpotifyLikedSongsResponse> GetLikedSongsAsync(int offset = 0, int limit = 50, CancellationToken ct = default)
     {
@@ -45,7 +62,9 @@ public class SpotifyApiService(
 
     public async Task<SpotifyPlaylistsResponse> GetPlaylistsAsync(CancellationToken ct = default)
     {
-        if (cache.TryGetValue(PlaylistsCacheKey, out SpotifyPlaylistsResponse? cached) && cached is not null)
+        var accountRevision = await GetAccountRevisionAsync(ct);
+        var playlistsCacheKey = $"spotify_playlists:{ownerLookup.OwnerUserId:N}:{accountRevision ?? "disconnected"}";
+        if (cache.TryGetValue(playlistsCacheKey, out SpotifyPlaylistsResponse? cached) && cached is not null)
             return cached;
 
         var allPlaylists = new List<SpotifyPlaylistItem>();
@@ -68,7 +87,7 @@ public class SpotifyApiService(
         }
 
         var response = new SpotifyPlaylistsResponse(allPlaylists);
-        cache.Set(PlaylistsCacheKey, response, PlaylistsCacheTtl);
+        cache.Set(playlistsCacheKey, response, PlaylistsCacheTtl);
         return response;
     }
 
@@ -95,7 +114,7 @@ public class SpotifyApiService(
             return new SpotifyPlaylistLookupResult(false, null, false, "No playlist id supplied.");
 
         // Direct playlist fetch works for any accessible playlist id, unlike scanning /me/playlists.
-        var fields = "id,name,description,images,owner(display_name),items(total)";
+        var fields = "id,name,description,images,owner(display_name),snapshot_id,items(total)";
         var url = $"{BaseUrl}/playlists/{Uri.EscapeDataString(playlistId)}?fields={Uri.EscapeDataString(fields)}";
 
         try
@@ -337,7 +356,10 @@ public class SpotifyApiService(
         if (item.TryGetProperty("owner", out var owner) && owner.TryGetProperty("display_name", out var ownerNameProp))
             ownerName = ownerNameProp.GetString();
 
-        return new SpotifyPlaylistItem(id, name, description, imageUrl, trackCount, ownerName);
+        var snapshotId = item.TryGetProperty("snapshot_id", out var snapshotProp) && snapshotProp.ValueKind == JsonValueKind.String
+            ? snapshotProp.GetString()
+            : null;
+        return new SpotifyPlaylistItem(id, name, description, imageUrl, trackCount, ownerName, snapshotId);
     }
 }
 

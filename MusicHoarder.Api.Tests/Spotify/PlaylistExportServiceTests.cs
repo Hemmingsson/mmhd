@@ -65,7 +65,7 @@ public class PlaylistExportServiceTests
     }
 
     [Fact]
-    public async Task RunExport_RemovesOrphanedFileAndRow_WhenPlaylistGone()
+    public async Task RunExport_KeepsSubscriptionAndFile_WhenSpotifyReturnsAmbiguousPlaylist404()
     {
         using var temp = new TempDir();
         await using var db = CreateDb();
@@ -87,14 +87,14 @@ public class PlaylistExportServiceTests
         });
         await db.SaveChangesAsync();
 
-        // Spotify now returns no playlists and no liked songs, and a direct lookup answers 404.
+        // Spotify uses 404 for both missing and inaccessible playlists; retain the user's subscription.
         var api = new StubApi(new SpotifyLikedSongsResponse(0, 0, 50, []));
         var service = CreateService(db, api, temp.Root);
         await service.RunExportAsync();
 
         Assert.Equal(1, api.LookupCalls);
-        Assert.False(File.Exists(orphanFile));
-        Assert.False(await db.ExportedPlaylists.IgnoreQueryFilters().AnyAsync(e => e.SpotifyPlaylistId == "gone"));
+        Assert.True(File.Exists(orphanFile));
+        Assert.True(await db.ExportedPlaylists.IgnoreQueryFilters().AnyAsync(e => e.SpotifyPlaylistId == "gone"));
     }
 
     [Fact]
@@ -118,7 +118,7 @@ public class PlaylistExportServiceTests
         var service = CreateService(db, api, temp.Root);
         var result = await service.RunExportAsync();
 
-        Assert.Equal(1, api.LookupCalls);
+        Assert.Equal(3, api.LookupCalls);
         Assert.Equal(1, result.PlaylistsWritten);
         Assert.True(File.Exists(Path.Combine(temp.Root, "Playlists", "My Mix (renamed).m3u8")));
         var row = await db.ExportedPlaylists.IgnoreQueryFilters().SingleAsync();
@@ -411,8 +411,9 @@ public class PlaylistExportServiceTests
     {
         var scopeFactory = new TestScopeFactory(db);
         var owner = new TestOwnerLookupService();
+        var collectionReads = new SpotifyCollectionReadService(api, TimeProvider.System);
         var comparison = new SpotifyLibraryComparisonService(
-            api, scopeFactory, owner,
+            api, collectionReads, scopeFactory, owner,
             new NoOpLikeEnqueuer(), new NoOpTrackSyncEnqueuer(),
             Microsoft.Extensions.Options.Options.Create(new SpotifyOptions()),
             NullLogger<SpotifyLibraryComparisonService>.Instance);
@@ -422,7 +423,7 @@ public class PlaylistExportServiceTests
             PlaylistsFolderName = "Playlists",
         });
         return new PlaylistExportService(
-            api, comparison, scopeFactory, owner, new M3uPlaylistWriter(), options,
+            api, collectionReads, comparison, scopeFactory, owner, new M3uPlaylistWriter(), options,
             NullLogger<PlaylistExportService>.Instance);
     }
 

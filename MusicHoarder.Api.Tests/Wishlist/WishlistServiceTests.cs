@@ -9,6 +9,7 @@ using MusicHoarder.Api.Discover;
 using MusicHoarder.Api.Tests.Deezer;
 using MusicHoarder.Api.Tests.Discover;
 using MusicHoarder.Api.Tests.Import;
+using MusicHoarder.Api.Tests.Playback;
 using MusicHoarder.Api.Wishlist;
 
 namespace MusicHoarder.Api.Tests.Wishlist;
@@ -668,6 +669,91 @@ public class WishlistServiceTests
     }
 
     [Fact]
+    public async Task SyncSource_PlaylistSkipsTrackPagesWhenSnapshotIsUnchanged()
+    {
+        await using var db = CreateDbContext();
+        var source = new WishlistSource
+        {
+            OwnerUserId = Owner,
+            SourceType = WishlistSourceType.Playlist,
+            SpotifyPlaylistId = "pl",
+            Name = "Road trip",
+            RemoteChecksum = SpotifyCollectionReadService.SnapshotFingerprint("fake-account", "snap-1"),
+            TracksRecordedAtUtc = DateTime.UtcNow,
+            CreatedAtUtc = DateTime.UtcNow,
+        };
+        db.WishlistSources.Add(source);
+        await db.SaveChangesAsync();
+        var api = new FakeSpotifyApi
+        {
+            PlaylistTracks = [Track("a", "A")],
+            Playlists = [new SpotifyPlaylistItem("pl", "Road trip", null, null, 1, null, "snap-1")],
+        };
+
+        var result = await CreateService(db, api).SyncSourceAsync(Owner, source, default);
+
+        Assert.Equal(0, result.Added);
+        Assert.Equal(0, api.PlaylistTrackCalls);
+        Assert.Equal(SpotifyCollectionReadService.SnapshotFingerprint("fake-account", "snap-1"), source.RemoteChecksum);
+    }
+
+    [Fact]
+    public async Task RateLimitedPlaylistKeepsPublishedOrderUntilResumedReadCompletes()
+    {
+        await using var db = CreateDbContext();
+        var source = new WishlistSource
+        {
+            OwnerUserId = Owner,
+            SourceType = WishlistSourceType.Playlist,
+            SpotifyPlaylistId = "pl",
+            Name = "Road trip",
+            CreatedAtUtc = DateTime.UtcNow,
+        };
+        db.WishlistSources.Add(source);
+        await db.SaveChangesAsync();
+        var clock = new ManualTimeProvider(new DateTimeOffset(2026, 11, 26, 12, 0, 0, TimeSpan.Zero));
+        var api = new FakeSpotifyApi
+        {
+            PlaylistTracks = [Track("old", "Old")],
+            Playlists = [new SpotifyPlaylistItem("pl", "Road trip", null, null, 1, null, "v1")],
+        };
+        var service = CreateService(db, api, time: clock);
+        await service.SyncSourceAsync(Owner, source, default);
+        Assert.Equal(["old"], await RecordedSpotifyIdsAsync(db, source.Id));
+
+        var pageOne = Enumerable.Range(0, 50).Select(i => Track($"new-{i}", $"New {i}")).ToList();
+        var pageTwo = Enumerable.Range(50, 50).Select(i => Track($"new-{i}", $"New {i}")).ToList();
+        var limited = false;
+        api.Playlists = [new SpotifyPlaylistItem("pl", "Road trip", null, null, 100, null, "v2")];
+        api.PlaylistTracksProvider = (offset, _, _) =>
+        {
+            if (offset == 0) return Task.FromResult(new SpotifyPlaylistTracksResponse(100, 0, 50, pageOne));
+            if (!limited)
+            {
+                limited = true;
+                return Task.FromException<SpotifyPlaylistTracksResponse>(new SpotifyRateLimitException(TimeSpan.FromMinutes(2)));
+            }
+            return Task.FromResult(new SpotifyPlaylistTracksResponse(100, 50, 50, pageTwo));
+        };
+
+        await service.SyncSourceAsync(Owner, source, default);
+        Assert.Equal(["old"], await RecordedSpotifyIdsAsync(db, source.Id));
+        var callsAtLimit = api.PlaylistTrackCalls;
+        await service.SyncSourceAsync(Owner, source, default);
+        Assert.Equal(callsAtLimit, api.PlaylistTrackCalls);
+        Assert.Equal(["old"], await RecordedSpotifyIdsAsync(db, source.Id));
+
+        clock.Advance(TimeSpan.FromMinutes(2));
+        await service.SyncSourceAsync(Owner, source, default);
+
+        var recorded = await RecordedSpotifyIdsAsync(db, source.Id);
+        Assert.Equal(100, recorded.Count);
+        Assert.Equal("new-0", recorded[0]);
+        Assert.Equal("new-99", recorded[^1]);
+        Assert.Equal(100, await db.WishlistSourceTracks.IgnoreQueryFilters().CountAsync(t => t.WishlistSourceId == source.Id));
+    }
+
+    [Fact]
     public async Task SyncSource_FastPoll_DoesNotRecordAPartialTracklist()
     {
         await using var db = CreateDbContext();
@@ -916,8 +1002,9 @@ public class WishlistServiceTests
         ISpotifyIsrcResolver? resolver = null,
         IYouTubePlaylistReader? youTubePlaylists = null,
         IYouTubeMetadataResolver? youTubeVideos = null,
-        ISpotifyPlaylistArchive? archive = null) =>
-        new(db, api, deezer ?? new FakeDeezerCatalogService(), archive ?? new FakeSpotifyPlaylistArchive(), resolver ?? new FakeSpotifyIsrcResolver(),
+        ISpotifyPlaylistArchive? archive = null,
+        TimeProvider? time = null) =>
+        new(db, api, new SpotifyCollectionReadService(api, time ?? TimeProvider.System), deezer ?? new FakeDeezerCatalogService(), archive ?? new FakeSpotifyPlaylistArchive(), resolver ?? new FakeSpotifyIsrcResolver(),
             youTubePlaylists ?? new FakeYouTubePlaylistReader(), youTubeVideos ?? new FakeYouTubeMetadataResolver(),
             NullLogger<WishlistService>.Instance);
 
@@ -937,6 +1024,10 @@ public class WishlistServiceTests
         public List<SpotifyTrackItem> LikedSongs { get; set; } = [];
         public List<SpotifyTrackItem> PlaylistTracks { get; set; } = [];
         public List<SpotifyPlaylistItem> Playlists { get; set; } = [];
+        public int PlaylistTrackCalls { get; private set; }
+        public Func<int, int, CancellationToken, Task<SpotifyPlaylistTracksResponse>>? PlaylistTracksProvider { get; set; }
+
+        public Task<string?> GetAccountRevisionAsync(CancellationToken ct = default) => Task.FromResult<string?>("fake-account");
 
         public Task<SpotifyLikedSongsResponse> GetLikedSongsAsync(int offset = 0, int limit = 50, CancellationToken ct = default)
         {
@@ -949,6 +1040,8 @@ public class WishlistServiceTests
 
         public Task<SpotifyPlaylistTracksResponse> GetPlaylistTracksAsync(string playlistId, int offset = 0, int limit = 50, CancellationToken ct = default)
         {
+            PlaylistTrackCalls++;
+            if (PlaylistTracksProvider is not null) return PlaylistTracksProvider(offset, limit, ct);
             var page = PlaylistTracks.Skip(offset).Take(limit).ToList();
             return Task.FromResult(new SpotifyPlaylistTracksResponse(PlaylistTracks.Count, offset, limit, page));
         }

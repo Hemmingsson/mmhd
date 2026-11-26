@@ -48,6 +48,7 @@ public interface IWishlistService
 public class WishlistService(
     MusicHoarderDbContext db,
     ISpotifyApiService spotifyApi,
+    SpotifyCollectionReadService collectionReads,
     IDeezerCatalogService deezer,
     ISpotifyPlaylistArchive spotifyArchive,
     ISpotifyIsrcResolver isrcResolver,
@@ -55,7 +56,6 @@ public class WishlistService(
     IYouTubeMetadataResolver youTubeVideos,
     ILogger<WishlistService> logger) : IWishlistService
 {
-    private const int Page = 50;
 
     public async Task<WishlistSyncResult> AddSourceAsync(
         Guid ownerId, WishlistSourceType type, string? playlistId, bool autoSync, CancellationToken ct)
@@ -144,71 +144,57 @@ public class WishlistService(
 
         var added = 0;
         var alreadyPresent = 0;
-        var offset = 0;
-        var pagesFetched = 0;
-        // The remote list in order, for the source's playlist. Only a read that reached the end is
-        // recorded: the fast poll's first pages are not the whole playlist.
-        var remoteOrder = new List<string>();
-        var complete = false;
+        var snapshot = source.SourceType == WishlistSourceType.LikedSongs
+            ? maxPages is { } pageLimit
+                ? await collectionReads.ReadLikedSongsPageAsync(ownerId, pageLimit, ct)
+                : await collectionReads.ReadLikedSongsAsync(ownerId, ct)
+            : maxPages is { } playlistPageLimit
+                ? await collectionReads.ReadPlaylistPageAsync(ownerId, source.SpotifyPlaylistId!, playlistPageLimit, ct)
+                : await collectionReads.ReadPlaylistAsync(ownerId, source.SpotifyPlaylistId!,
+                    source.TracksRecordedAtUtc is not null ? source.RemoteChecksum : null, ct);
 
-        // Page through Spotify and persist each page as we go. A large library (thousands of liked
-        // songs) is dozens of sequential Spotify calls — far longer than an HTTP request should run,
-        // so callers snapshot in the background. Per-page SaveChanges makes items appear progressively
-        // and survive a cancellation mid-snapshot instead of rolling the whole batch back.
-        while (true)
+        if (snapshot.IsUnchanged)
         {
-            var (items, total) = await FetchSpotifyPageAsync(source, offset, ct);
-            if (items.Count == 0)
-            {
-                complete = true;
-                break;
-            }
-
-            var now = DateTime.UtcNow;
-            foreach (var track in items)
-            {
-                if (string.IsNullOrEmpty(track.SpotifyId)) continue;
-                remoteOrder.Add(track.SpotifyId);
-                if (!seen.Add(track.SpotifyId))
-                {
-                    alreadyPresent++;
-                    continue;
-                }
-
-                db.WishlistItems.Add(new WishlistItem
-                {
-                    OwnerUserId = ownerId,
-                    WishlistSourceId = source.Id,
-                    SpotifyTrackId = track.SpotifyId,
-                    Title = track.Title,
-                    Artist = track.Artist,
-                    Album = track.Album,
-                    Isrc = track.Isrc,
-                    DurationMs = track.DurationMs,
-                    AlbumArt = track.AlbumArt,
-                    SpotifyAddedAtUtc = track.AddedAt == default ? null : track.AddedAt,
-                    Status = WishlistItemStatus.Pending,
-                    CreatedAtUtc = now,
-                    UpdatedAtUtc = now,
-                });
-                added++;
-            }
-
+            source.LastSyncedAtUtc = DateTime.UtcNow;
             await db.SaveChangesAsync(ct);
-
-            offset += items.Count;
-            if (offset >= total)
-            {
-                complete = true;
-                break;
-            }
-
-            // Fast poll: stop after the bounded number of newest-first pages. The next full sweep
-            // (no cap) reconciles anything older this shallow window didn't reach.
-            if (maxPages is { } cap && ++pagesFetched >= cap) break;
+            return new WishlistSyncResult(source.Id, 0, 0);
         }
 
-        if (complete)
+        // Newly observed tracks may be added progressively, but the published remote order is replaced
+        // only when the shared reader has proven that the entire collection is one stable snapshot.
+        var remoteOrder = new List<string>();
+        var now = DateTime.UtcNow;
+        foreach (var track in snapshot.Items)
+        {
+            if (string.IsNullOrEmpty(track.SpotifyId)) continue;
+            remoteOrder.Add(track.SpotifyId);
+            if (!seen.Add(track.SpotifyId))
+            {
+                alreadyPresent++;
+                continue;
+            }
+
+            db.WishlistItems.Add(new WishlistItem
+            {
+                OwnerUserId = ownerId,
+                WishlistSourceId = source.Id,
+                SpotifyTrackId = track.SpotifyId,
+                Title = track.Title,
+                Artist = track.Artist,
+                Album = track.Album,
+                Isrc = track.Isrc,
+                DurationMs = track.DurationMs,
+                AlbumArt = track.AlbumArt,
+                SpotifyAddedAtUtc = track.AddedAt == default ? null : track.AddedAt,
+                Status = WishlistItemStatus.Pending,
+                CreatedAtUtc = now,
+                UpdatedAtUtc = now,
+            });
+            added++;
+        }
+        await db.SaveChangesAsync(ct);
+
+        if (snapshot.IsComplete)
         {
             var itemIdBySpotifyId = await db.WishlistItems
                 .IgnoreQueryFilters()
@@ -216,6 +202,9 @@ public class WishlistService(
                 .Select(w => new { w.Id, w.SpotifyTrackId })
                 .ToDictionaryAsync(w => w.SpotifyTrackId!, w => w.Id, StringComparer.Ordinal, ct);
             await RecordSourceTracksAsync(source, OrderedItemIds(remoteOrder, itemIdBySpotifyId), ct);
+            if (source.SourceType == WishlistSourceType.Playlist)
+                source.RemoteChecksum = SpotifyCollectionReadService.SnapshotFingerprint(
+                    await spotifyApi.GetAccountRevisionAsync(ct), snapshot.SnapshotId);
         }
 
         source.LastSyncedAtUtc = DateTime.UtcNow;
@@ -668,24 +657,6 @@ public class WishlistService(
 
     /// <summary>The one thumbnail every YouTube video has (480×360); the probe usually finds a larger one.</summary>
     private static string DefaultThumbnail(string videoId) => $"https://i.ytimg.com/vi/{videoId}/hqdefault.jpg";
-
-    private async Task<(IReadOnlyList<SpotifyTrackItem> Items, int Total)> FetchSpotifyPageAsync(
-        WishlistSource source, int offset, CancellationToken ct)
-    {
-        if (source.SourceType == WishlistSourceType.LikedSongs)
-        {
-            var page = await spotifyApi.GetLikedSongsAsync(offset, Page, ct);
-            return (page.Items, page.Total);
-        }
-
-        if (!string.IsNullOrWhiteSpace(source.SpotifyPlaylistId))
-        {
-            var page = await spotifyApi.GetPlaylistTracksAsync(source.SpotifyPlaylistId, offset, Page, ct);
-            return (page.Items, page.Total);
-        }
-
-        return (Array.Empty<SpotifyTrackItem>(), 0);
-    }
 
     private async Task<(string Name, string? ImageUrl)> ResolveSourceMetadataAsync(
         WishlistSourceType type, string? playlistId, CancellationToken ct)

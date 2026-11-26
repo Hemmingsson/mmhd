@@ -10,6 +10,7 @@ namespace MusicHoarder.Api.Spotify;
 
 public partial class SpotifyLibraryComparisonService(
     ISpotifyApiService spotifyApi,
+    SpotifyCollectionReadService collectionReads,
     IServiceScopeFactory scopeFactory,
     IOwnerLookupService ownerLookup,
     INavidromeLikeEnqueuer navidromeLikeEnqueuer,
@@ -152,25 +153,25 @@ public partial class SpotifyLibraryComparisonService(
 
     public async Task SyncLikedSongsMatchesAsync(CancellationToken ct = default)
     {
+        var snapshot = await collectionReads.ReadLikedSongsAsync(ownerLookup.OwnerUserId, ct);
+        if (!snapshot.IsComplete)
+        {
+            logger.LogInformation("Spotify liked library comparison paused with an incomplete collection snapshot");
+            return;
+        }
         var index = await LoadTrackIndexAsync(ct);
         var now = DateTime.UtcNow;
         int total = 0, inLibrary = 0, possible = 0, notIn = 0, autoLiked = 0;
         const int batchSize = 50;
-        var spotifyOffset = 0;
         var autoLikeEnabled = spotifyOptions.Value.AutoLikeMatchedSongs;
 
         using var scope = scopeFactory.CreateScope();
         var db = scope.ServiceProvider.GetRequiredService<MusicHoarderDbContext>();
 
-        while (true)
+        total = snapshot.Total;
+        foreach (var pageTracks in snapshot.Items.Chunk(batchSize))
         {
-            var page = await spotifyApi.GetLikedSongsAsync(spotifyOffset, batchSize, ct);
-            if (page.Items.Count == 0)
-                break;
-
-            total = page.Total;
-
-            var pageIds = page.Items
+            var pageIds = pageTracks
                 .Select(s => s.SpotifyId)
                 .Where(id => !string.IsNullOrWhiteSpace(id))
                 .Distinct(StringComparer.OrdinalIgnoreCase)
@@ -187,7 +188,7 @@ public partial class SpotifyLibraryComparisonService(
             // "possible" matches, so an uncertain match can't like the wrong track.
             var pageAutoLikeSongIds = new HashSet<int>();
 
-            foreach (var song in page.Items)
+            foreach (var song in pageTracks)
             {
                 if (string.IsNullOrWhiteSpace(song.SpotifyId))
                     continue;
@@ -218,9 +219,6 @@ public partial class SpotifyLibraryComparisonService(
             if (pageAutoLikeSongIds.Count > 0)
                 autoLiked += await AutoLikeMatchedSongsAsync(db, ownerId, pageAutoLikeSongIds, now, ct);
 
-            spotifyOffset += page.Items.Count;
-            if (spotifyOffset >= page.Total)
-                break;
         }
 
         var ownerIdSync = ownerLookup.OwnerUserId;

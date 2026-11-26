@@ -705,6 +705,7 @@ public static class ServiceCollectionExtensions
             return new SpotifyApiService(scopeFactory, oauthService, httpClient, cache, ownerLookup, options, logger,
                 sp.GetRequiredService<SpotifyRequestCoordinator>(), sp.GetRequiredService<TimeProvider>());
         });
+        services.AddSingleton<SpotifyCollectionReadService>();
         services.AddSingleton<ISpotifyLibraryComparisonService>(sp =>
         {
             var spotifyApi = sp.GetRequiredService<ISpotifyApiService>();
@@ -715,7 +716,7 @@ public static class ServiceCollectionExtensions
             var trackSyncEnqueuer = sp.GetRequiredService<ITrackSyncEnqueuer>();
             var spotifyOptions = sp.GetRequiredService<IOptions<SpotifyOptions>>();
             return new SpotifyLibraryComparisonService(
-                spotifyApi, scopeFactory, ownerLookup, navidromeLikeEnqueuer, trackSyncEnqueuer, spotifyOptions, logger);
+                spotifyApi, sp.GetRequiredService<SpotifyCollectionReadService>(), scopeFactory, ownerLookup, navidromeLikeEnqueuer, trackSyncEnqueuer, spotifyOptions, logger);
         });
 
         // Playback sync ("Connect"): the live per-account session and device registry is an
