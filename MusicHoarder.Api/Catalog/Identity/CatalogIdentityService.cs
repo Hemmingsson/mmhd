@@ -1,10 +1,13 @@
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
+using MusicHoarder.Api.Artists;
+using MusicHoarder.Api.Deezer;
 using MusicHoarder.Api.Discogs;
 using MusicHoarder.Api.Enrichment;
 using MusicHoarder.Api.Enrichment.Providers;
 using MusicHoarder.Api.Library;
+using MusicHoarder.Api.Matching;
 using MusicHoarder.Api.Metadata;
 using MusicHoarder.Api.Options;
 using MusicHoarder.Api.Persistence;
@@ -81,57 +84,24 @@ public sealed class CatalogIdentityService(
                 runId, dryRun, changeSource, ct);
         }
 
-        // 3) Authenticated name search with exact name + album corroboration
+        // 3) Authenticated name search — same proof bar as ArtistCatalogResolver (ProvesIdentity);
+        // album-fill downloads are not evidence; never auto-accepted (see CatalogIdentityMethod.NameSearch).
         if (discogs.IsAuthenticated)
         {
+            var owned = OwnedArtistSongFacts(songs, display);
             var page = await discogs.SearchAsync(new DiscogsSearchQuery(Type: "artist", Query: display), page: 1, perPage: 25, ct);
             var exact = page.Items
                 .Where(i => string.Equals(i.Type, "artist", StringComparison.OrdinalIgnoreCase)
                     && DiscogsMatchScoring.ArtistsEqual(display, StripSearchArtistTitle(i.Title)))
                 .ToList();
 
-            var corroborated = new List<(DiscogsSearchResult Hit, string Evidence)>();
-            foreach (var hit in exact)
-            {
-                var albums = songs
-                    .Select(s => (s.AlbumArtist ?? s.Artist, s.Album))
-                    .Where(a => !string.IsNullOrWhiteSpace(a.Item1) && !string.IsNullOrWhiteSpace(a.Album))
-                    .DistinctBy(a => DiscogsMatchScoring.AlbumSubjectKey(a.Item1!, a.Album!))
-                    .Take(8)
-                    .ToList();
-
-                var releases = await discogs.GetArtistReleasesAsync(hit.Id, page: 1, perPage: 100, ct);
-                var titles = (releases?.Items ?? [])
-                    .Select(e => CatalogKeys.TitleKey(e.Title))
-                    .Where(t => t.Length > 0)
-                    .ToHashSet(StringComparer.Ordinal);
-
-                var matchedAlbum = albums.FirstOrDefault(a => titles.Contains(CatalogKeys.TitleKey(a.Album)));
-                if (matchedAlbum.Album is not null)
-                {
-                    corroborated.Add((hit, Evidence(new
-                    {
-                        discogsId = hit.Id,
-                        name = hit.Title,
-                        corroboratingAlbum = matchedAlbum.Album,
-                    })));
-                }
-            }
-
-            if (corroborated.Count == 1)
-            {
-                var (hit, evidence) = corroborated[0];
-                return await AcceptArtistAsync(
-                    ownerId, key, display, hit.Id, CatalogIdentityMethod.NameSearch, 0.92,
-                    evidence, runId, dryRun, changeSource, ct);
-            }
-
             if (exact.Count > 0)
             {
                 await ClearOpenCandidatesAsync(ownerId, CatalogIdentitySubject.LibraryArtist, key, ct);
-                var top = exact.Take(5).ToList();
-                foreach (var hit in top)
+                foreach (var hit in exact.Take(5))
                 {
+                    var releases = await discogs.GetArtistReleasesAsync(hit.Id, page: 1, perPage: 100, ct);
+                    var proves = DiscogsListingProvesIdentity(releases?.Items ?? [], owned);
                     db.CatalogIdentityDecisions.Add(new CatalogIdentityDecision
                     {
                         OwnerUserId = ownerId,
@@ -142,9 +112,14 @@ public sealed class CatalogIdentityService(
                         DiscogsId = hit.Id,
                         TargetName = hit.Title,
                         Method = CatalogIdentityMethod.NameSearch,
-                        Confidence = DiscogsMatchScoring.ArtistsEqual(display, StripSearchArtistTitle(hit.Title)) ? 0.7 : 0.4,
+                        Confidence = proves ? 0.75 : 0.4,
                         Status = CatalogIdentityStatus.Candidate,
-                        EvidenceJson = Evidence(new { discogsId = hit.Id, title = hit.Title, note = "needs-corroboration" }),
+                        EvidenceJson = Evidence(new
+                        {
+                            discogsId = hit.Id,
+                            title = hit.Title,
+                            note = proves ? "proven-not-auto" : "needs-corroboration",
+                        }),
                         RunId = runId,
                         CreatedAtUtc = DateTime.UtcNow,
                     });
@@ -1033,6 +1008,54 @@ public sealed class CatalogIdentityService(
             return string.Empty;
         // Search results sometimes include "Artist (2)" already handled by CatalogKeys.
         return title.Trim();
+    }
+
+    private static IReadOnlyList<ArtistSongFacts> OwnedArtistSongFacts(List<SongMetadata> songs, string display)
+    {
+        var artistKey = TitleNormalizer.NormalizeForSearch(display);
+        return songs
+            .Select(ToArtistSongFacts)
+            .Where(f => ArtistDiscography.IsByArtist(f, artistKey))
+            .ToList();
+    }
+
+    private static ArtistSongFacts ToArtistSongFacts(SongMetadata song) => new(
+        song.Id,
+        song.Title,
+        song.Album,
+        song.AlbumArtist,
+        song.Artist,
+        song.Artists,
+        song.MusicBrainzReleaseId,
+        song.DiscNumber,
+        song.TrackNumber,
+        song.AcquisitionIntent);
+
+    /// <summary>
+    /// Whether a Discogs artist listing proves identity — delegates to
+    /// <see cref="ArtistDiscography.ProvesIdentity"/> with the same rules as Deezer's resolver.
+    /// </summary>
+    private static bool DiscogsListingProvesIdentity(
+        IReadOnlyList<DiscogsArtistReleaseEntry> entries,
+        IReadOnlyList<ArtistSongFacts> owned) =>
+        ArtistDiscography.ProvesIdentity(
+            entries.Select(e => new DeezerArtistRelease(
+                e.Id.ToString(),
+                e.Title ?? "",
+                DiscogsRecordType(e),
+                null,
+                null,
+                false)),
+            owned);
+
+    private static string? DiscogsRecordType(DiscogsArtistReleaseEntry entry)
+    {
+        var format = (entry.Format ?? "").ToLowerInvariant();
+        if (format.Contains("single", StringComparison.Ordinal))
+            return "single";
+        if (format.Contains("ep", StringComparison.Ordinal))
+            return "ep";
+        return "album";
     }
 
     private static string ParseAlbumDisplayKey(string subjectDisplay)
