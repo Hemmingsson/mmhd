@@ -99,7 +99,7 @@ public static class MetadataMerger
         // per-field corroboration as the other album-level fields. Genres accumulate canonical
         // terms; original provider vocabulary remains independently available in Tags.
         song.Tags = ProviderTags.Combine(song.Tags.Concat(ProviderTags.LegacyTerms(song.Genre)).Concat(ProviderTags.FromResult(winner.Genre, winner.Tags, winner.MatchedBy)));
-        var genre = DiscogsGenres.Normalize(MultiValue.Join(new[] { song.Genre, winner.Genre }.Concat(winner.Tags ?? [])));
+        var genre = DiscogsGenres.Normalize(MultiValue.Join(new[] { song.Genre, winner.Genre }));
         if (genre != song.Genre)
         {
             changes.Add(new FieldChange("Genre", song.Genre, genre, Applied: true));

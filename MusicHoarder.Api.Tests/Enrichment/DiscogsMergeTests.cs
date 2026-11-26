@@ -46,7 +46,7 @@ public class DiscogsMergeTests
 
         MetadataMerger.ApplyMatch(song, Winner(), 0.95, 1, 0.9, null, null, Supporting);
 
-        Assert.Equal("Techno; IDM; Ambient", song.Genre);
+        Assert.Equal("Electronic; Techno; IDM; Ambient", song.Genre);
     }
 
     [Fact]
@@ -57,7 +57,7 @@ public class DiscogsMergeTests
 
         var changes = MetadataMerger.ApplyMatch(song, Winner(), 0.99, 3, 0.9, null, null, Supporting);
 
-        Assert.Equal("Techno; IDM; Ambient", song.Genre);
+        Assert.Equal("Techno; IDM; Ambient; Late Night Listening", song.Genre);
         Assert.Contains("Late Night Listening", song.Tags);
         Assert.True(Assert.Single(changes, c => c.Field == "Genre").Applied);
     }

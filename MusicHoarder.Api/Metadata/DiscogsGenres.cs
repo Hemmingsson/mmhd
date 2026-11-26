@@ -12,10 +12,13 @@ internal static partial class DiscogsGenres
     private static readonly HashSet<string> BroadGenres = new(Data.Genres, StringComparer.OrdinalIgnoreCase);
     private static readonly Dictionary<string, string> Vocabulary = BuildVocabulary();
     private static readonly int MaxParts = Vocabulary.Keys.Max(key => CompoundSeparator().Split(key).Length);
+    private static readonly char[] MultiValueSeparators = [';', '|', '\r', '\n'];
 
     [GeneratedRegex(@"\s+")] private static partial Regex Whitespace();
     [GeneratedRegex(@"\s*([/,])\s*")] private static partial Regex SeparatorSpacing();
     [GeneratedRegex(@"([/,])")] private static partial Regex CompoundSeparator();
+    [GeneratedRegex(@"\.(png|jpe?g|gif|webp)$", RegexOptions.IgnoreCase)]
+    private static partial Regex JunkFileExtension();
 
     private static string Key(string value) =>
         SeparatorSpacing().Replace(Whitespace().Replace(value.Trim(), " "), "$1");
@@ -68,13 +71,25 @@ internal static partial class DiscogsGenres
         return new(original, source, field, kind, canonical, genreId);
     }
 
-    public static string? Normalize(string? raw) => MultiValue.Join(Tags(raw));
+    /// <summary>Canonical genres and styles for <see cref="SongMetadata.Genre"/> and wire Genre — includes broad Discogs genres and curated free-text.</summary>
+    public static string? Normalize(string? raw) => MultiValue.Join(GenreTerms(raw));
 
-    public static string[] Tags(string? raw)
+    /// <summary>Discogs styles only — for genre-browser aggregation, not stored Genre.</summary>
+    public static string[] Tags(string? raw) => CollectTerms(raw, stylesOnly: true).ToArray();
+
+    /// <summary>All vocabulary terms (broad + style) plus curated free-text, for Genre storage and file GENRE frames.</summary>
+    public static string[] GenreTerms(string? raw)
     {
-        if (string.IsNullOrWhiteSpace(raw)) return [];
+        var result = CollectTerms(raw, stylesOnly: false);
+        PreserveCuratedFreeText(raw, result);
+        return result.ToArray();
+    }
+
+    private static List<string> CollectTerms(string? raw, bool stylesOnly)
+    {
         var result = new List<string>();
-        foreach (var field in raw.Split([';', '|', '\r', '\n'], StringSplitOptions.RemoveEmptyEntries))
+        if (string.IsNullOrWhiteSpace(raw)) return result;
+        foreach (var field in raw.Split(MultiValueSeparators, StringSplitOptions.RemoveEmptyEntries))
         {
             // Keep the longest complete term, including punctuation within "Folk, World, & Country".
             var parts = CompoundSeparator().Split(field);
@@ -84,12 +99,30 @@ internal static partial class DiscogsGenres
                 {
                     if (!Vocabulary.TryGetValue(Key(string.Join("", parts, start, end - start)), out var term))
                         continue;
-                    if (!IsBroadGenre(term) && !result.Contains(term)) result.Add(term);
+                    if (stylesOnly && IsBroadGenre(term)) continue;
+                    if (!result.Contains(term)) result.Add(term);
                     start = end - 1;
                     break;
                 }
             }
         }
-        return result.ToArray();
+        return result;
     }
+
+    private static void PreserveCuratedFreeText(string? raw, List<string> result)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return;
+        foreach (var field in raw.Split(MultiValueSeparators, StringSplitOptions.RemoveEmptyEntries))
+        {
+            var trimmed = field.Trim();
+            if (string.IsNullOrWhiteSpace(trimmed) || !ShouldPreserveFreeText(trimmed)) continue;
+            var vocab = CollectTerms(trimmed, stylesOnly: false);
+            if (vocab.Count > 0) continue;
+            if (result.Any(t => string.Equals(t, trimmed, StringComparison.OrdinalIgnoreCase))) continue;
+            result.Add(trimmed);
+        }
+    }
+
+    private static bool ShouldPreserveFreeText(string term) =>
+        !JunkFileExtension().IsMatch(term) && (term.Any(char.IsUpper) || term.Contains('-'));
 }
