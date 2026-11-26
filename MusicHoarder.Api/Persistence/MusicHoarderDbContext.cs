@@ -1,5 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
+using Microsoft.EntityFrameworkCore.Metadata.Builders;
 using MusicHoarder.Api.Auth;
 namespace MusicHoarder.Api.Persistence;
 
@@ -196,17 +197,13 @@ public class MusicHoarderDbContext : DbContext
     public DbSet<CatalogRawSnapshot> CatalogRawSnapshots { get; set; } = null!;
     public DbSet<CatalogIdentityDecision> CatalogIdentityDecisions { get; set; } = null!;
     public DbSet<CatalogBackfillRun> CatalogBackfillRuns { get; set; } = null!;
+    public DbSet<CatalogProfileLock> CatalogProfileLocks { get; set; } = null!;
 
     public DbSet<EditionPersonalTag> EditionPersonalTags => Set<EditionPersonalTag>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         base.OnModelCreating(modelBuilder);
-        var personalTags = modelBuilder.Entity<EditionPersonalTag>();
-        personalTags.HasKey(t => new { t.UserId, t.ReleaseId, t.Term });
-        personalTags.HasOne<User>().WithMany().HasForeignKey(t => t.UserId);
-        personalTags.HasOne<CatalogRelease>().WithMany().HasForeignKey(t => t.ReleaseId);
-        personalTags.HasQueryFilter(t => t.UserId == FilterUserId);
 
         // Whether filters apply at all is fixed per model (the cache key says so); whose rows they
         // keep is FilterUserId, read per query.
@@ -1037,27 +1034,15 @@ public class MusicHoarderDbContext : DbContext
     {
         modelBuilder.Entity<CatalogProfileLock>(entity =>
         {
-            entity.ToTable("catalog_profile_locks", table =>
+            ConfigurePolymorphicCatalogTarget(entity, "CatalogProfileLocks", includeMastersAndReleases: false);
+            entity.ToTable("CatalogProfileLocks", table =>
             {
-                table.HasCheckConstraint("CK_profile_lock_kind", "kind IN ('artist', 'label')");
-                table.HasCheckConstraint("CK_profile_lock_field", "field IN ('profile', 'country', 'realName', 'image')");
-                table.HasCheckConstraint("CK_profile_lock_revision", "revision > 0");
+                table.HasCheckConstraint("CK_CatalogProfileLocks_Field", "\"Field\" IN (0, 1, 2, 3)");
+                table.HasCheckConstraint("CK_CatalogProfileLocks_Revision", "\"Revision\" > 0");
             });
-            entity.HasKey(e => new { e.OwnerId, e.Kind, e.CatalogId, e.Field });
-            entity.Property(e => e.OwnerId).HasColumnName("owner_id");
-            entity.Property(e => e.Kind).HasColumnName("kind");
-            entity.Property(e => e.CatalogId).HasColumnName("catalog_id");
-            entity.Property(e => e.Field).HasColumnName("field");
-            entity.Property(e => e.Value).HasColumnName("value");
-            entity.Property(e => e.Revision).HasColumnName("revision");
-            // Conditional generated keys allow ordinary FKs to enforce polymorphic targets,
-            // including deletion cleanup and concurrency with a target deletion.
-            entity.Property<int?>("artist_id").HasComputedColumnSql("CASE WHEN kind = 'artist' THEN catalog_id END", stored: true);
-            entity.Property<int?>("label_id").HasComputedColumnSql("CASE WHEN kind = 'label' THEN catalog_id END", stored: true);
-            entity.HasOne<User>().WithMany().HasForeignKey(e => e.OwnerId).OnDelete(DeleteBehavior.Cascade);
-            entity.HasOne<CatalogArtist>().WithMany().HasForeignKey("artist_id").OnDelete(DeleteBehavior.Cascade);
-            entity.HasOne<CatalogLabel>().WithMany().HasForeignKey("label_id").OnDelete(DeleteBehavior.Cascade);
-            entity.HasQueryFilter(e => !hasUser || e.OwnerId == FilterUserId);
+            entity.HasKey(e => new { e.OwnerUserId, e.EntityKind, e.EntityId, e.Field });
+            entity.HasOne<User>().WithMany().HasForeignKey(e => e.OwnerUserId).OnDelete(DeleteBehavior.Cascade);
+            entity.HasQueryFilter(e => !hasUser || e.OwnerUserId == FilterUserId);
         });
         modelBuilder.Entity<CatalogArtist>(entity =>
         {
@@ -1162,15 +1147,21 @@ public class MusicHoarderDbContext : DbContext
             entity.HasOne(e => e.Release).WithMany().HasForeignKey(e => e.ReleaseId).OnDelete(DeleteBehavior.Cascade);
         });
 
-        modelBuilder.Entity<CatalogUrl>(entity => entity.HasIndex(e => new { e.EntityKind, e.EntityId, e.Sequence }).IsUnique());
+        modelBuilder.Entity<CatalogUrl>(entity =>
+        {
+            ConfigurePolymorphicCatalogTarget(entity, "CatalogUrls", includeMastersAndReleases: true);
+            entity.HasIndex(e => new { e.EntityKind, e.EntityId, e.Sequence }).IsUnique();
+        });
         modelBuilder.Entity<CatalogImage>(entity =>
         {
+            ConfigurePolymorphicCatalogTarget(entity, "CatalogImages", includeMastersAndReleases: true);
             entity.HasIndex(e => new { e.EntityKind, e.EntityId, e.Sequence }).IsUnique();
             // The image downloader claims what is not downloaded yet.
             entity.HasIndex(e => new { e.Status, e.Id });
         });
         modelBuilder.Entity<CatalogExternalId>(entity =>
         {
+            ConfigurePolymorphicCatalogTarget(entity, "CatalogExternalIds", includeMastersAndReleases: true);
             entity.HasIndex(e => new { e.Provider, e.EntityKind, e.ExternalId }).IsUnique();
             entity.HasIndex(e => new { e.EntityKind, e.EntityId });
         });
@@ -1193,5 +1184,46 @@ public class MusicHoarderDbContext : DbContext
             entity.HasIndex(e => new { e.OwnerUserId, e.Kind, e.Status });
             entity.HasQueryFilter(e => !hasUser || e.OwnerUserId == FilterUserId);
         });
+        modelBuilder.Entity<EditionPersonalTag>(entity =>
+        {
+            entity.HasKey(t => new { t.UserId, t.ReleaseId, t.Term });
+            entity.HasOne<User>().WithMany().HasForeignKey(t => t.UserId);
+            entity.HasOne<CatalogRelease>().WithMany().HasForeignKey(t => t.ReleaseId);
+            entity.HasQueryFilter(t => !hasUser || t.UserId == FilterUserId);
+        });
+    }
+
+    /// <summary>
+    /// Uniform polymorphic ownership across catalog tables keyed by (<c>EntityKind</c>, <c>EntityId</c>):
+    /// keeps non-null composite keys/indexes while enforcing referential integrity and cascade deletion
+    /// via stored generated FK columns per target resource table.
+    /// </summary>
+    private static void ConfigurePolymorphicCatalogTarget<TEntity>(
+        EntityTypeBuilder<TEntity> entity,
+        string tableName,
+        bool includeMastersAndReleases) where TEntity : class
+    {
+        var kindConstraint = includeMastersAndReleases
+            ? "\"EntityKind\" IN (0, 1, 2, 3)"
+            : "\"EntityKind\" IN (0, 1)";
+        entity.ToTable(tableName, table =>
+            table.HasCheckConstraint($"CK_{tableName}_EntityKind", kindConstraint));
+
+        entity.Property<int?>("ArtistId")
+            .HasComputedColumnSql("CASE WHEN \"EntityKind\" = 0 THEN \"EntityId\" END", stored: true);
+        entity.Property<int?>("LabelId")
+            .HasComputedColumnSql("CASE WHEN \"EntityKind\" = 1 THEN \"EntityId\" END", stored: true);
+        entity.HasOne<CatalogArtist>().WithMany().HasForeignKey("ArtistId").OnDelete(DeleteBehavior.Cascade);
+        entity.HasOne<CatalogLabel>().WithMany().HasForeignKey("LabelId").OnDelete(DeleteBehavior.Cascade);
+
+        if (!includeMastersAndReleases)
+            return;
+
+        entity.Property<int?>("MasterId")
+            .HasComputedColumnSql("CASE WHEN \"EntityKind\" = 2 THEN \"EntityId\" END", stored: true);
+        entity.Property<int?>("ReleaseId")
+            .HasComputedColumnSql("CASE WHEN \"EntityKind\" = 3 THEN \"EntityId\" END", stored: true);
+        entity.HasOne<CatalogMaster>().WithMany().HasForeignKey("MasterId").OnDelete(DeleteBehavior.Cascade);
+        entity.HasOne<CatalogRelease>().WithMany().HasForeignKey("ReleaseId").OnDelete(DeleteBehavior.Cascade);
     }
 }

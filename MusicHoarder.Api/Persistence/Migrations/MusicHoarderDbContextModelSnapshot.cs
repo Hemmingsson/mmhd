@@ -16,7 +16,7 @@ partial class MusicHoarderDbContextModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261126124509_CollapseCatalogReleaseClassifications";
+    public override string LastMigrationId => "20261126131012_NormalizeCatalogPolymorphicLinksAndLocks";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -951,6 +951,11 @@ partial class MusicHoarderDbContextModelSnapshot : ModelSnapshot
 
                 NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(id);
 
+                b.Property<int?>("ArtistId")
+                    .ValueGeneratedOnAddOrUpdate()
+                    .HasColumnType("integer")
+                    .HasComputedColumnSql("CASE WHEN \"EntityKind\" = 0 THEN \"EntityId\" END", true);
+
                 b.Property<DateTime>("CreatedAtUtc")
                     .HasColumnType("timestamp with time zone");
 
@@ -965,10 +970,25 @@ partial class MusicHoarderDbContextModelSnapshot : ModelSnapshot
                     .HasMaxLength(256)
                     .HasColumnType("character varying(256)");
 
+                b.Property<int?>("LabelId")
+                    .ValueGeneratedOnAddOrUpdate()
+                    .HasColumnType("integer")
+                    .HasComputedColumnSql("CASE WHEN \"EntityKind\" = 1 THEN \"EntityId\" END", true);
+
+                b.Property<int?>("MasterId")
+                    .ValueGeneratedOnAddOrUpdate()
+                    .HasColumnType("integer")
+                    .HasComputedColumnSql("CASE WHEN \"EntityKind\" = 2 THEN \"EntityId\" END", true);
+
                 b.Property<string>("Provider")
                     .IsRequired()
                     .HasMaxLength(32)
                     .HasColumnType("character varying(32)");
+
+                b.Property<int?>("ReleaseId")
+                    .ValueGeneratedOnAddOrUpdate()
+                    .HasColumnType("integer")
+                    .HasComputedColumnSql("CASE WHEN \"EntityKind\" = 3 THEN \"EntityId\" END", true);
 
                 b.Property<string>("Source")
                     .IsRequired()
@@ -977,12 +997,23 @@ partial class MusicHoarderDbContextModelSnapshot : ModelSnapshot
 
                 b.HasKey("Id");
 
+                b.HasIndex("ArtistId");
+
+                b.HasIndex("LabelId");
+
+                b.HasIndex("MasterId");
+
+                b.HasIndex("ReleaseId");
+
                 b.HasIndex("EntityKind", "EntityId");
 
                 b.HasIndex("Provider", "EntityKind", "ExternalId")
                     .IsUnique();
 
-                b.ToTable("CatalogExternalIds");
+                b.ToTable("CatalogExternalIds", t =>
+                    {
+                        t.HasCheckConstraint("CK_CatalogExternalIds_EntityKind", "\"EntityKind\" IN (0, 1, 2, 3)");
+                    });
             });
 
         modelBuilder.Entity("MusicHoarder.Api.Persistence.CatalogIdentityDecision", b =>
@@ -1065,6 +1096,11 @@ partial class MusicHoarderDbContextModelSnapshot : ModelSnapshot
 
                 NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(id);
 
+                b.Property<int?>("ArtistId")
+                    .ValueGeneratedOnAddOrUpdate()
+                    .HasColumnType("integer")
+                    .HasComputedColumnSql("CASE WHEN \"EntityKind\" = 0 THEN \"EntityId\" END", true);
+
                 b.Property<long?>("ByteSize")
                     .HasColumnType("bigint");
 
@@ -1088,6 +1124,11 @@ partial class MusicHoarderDbContextModelSnapshot : ModelSnapshot
                 b.Property<int>("Height")
                     .HasColumnType("integer");
 
+                b.Property<int?>("LabelId")
+                    .ValueGeneratedOnAddOrUpdate()
+                    .HasColumnType("integer")
+                    .HasComputedColumnSql("CASE WHEN \"EntityKind\" = 1 THEN \"EntityId\" END", true);
+
                 b.Property<string>("LastError")
                     .HasMaxLength(1024)
                     .HasColumnType("character varying(1024)");
@@ -1095,6 +1136,16 @@ partial class MusicHoarderDbContextModelSnapshot : ModelSnapshot
                 b.Property<string>("LocalPath")
                     .HasMaxLength(512)
                     .HasColumnType("character varying(512)");
+
+                b.Property<int?>("MasterId")
+                    .ValueGeneratedOnAddOrUpdate()
+                    .HasColumnType("integer")
+                    .HasComputedColumnSql("CASE WHEN \"EntityKind\" = 2 THEN \"EntityId\" END", true);
+
+                b.Property<int?>("ReleaseId")
+                    .ValueGeneratedOnAddOrUpdate()
+                    .HasColumnType("integer")
+                    .HasComputedColumnSql("CASE WHEN \"EntityKind\" = 3 THEN \"EntityId\" END", true);
 
                 b.Property<DateTime>("SeenAtUtc")
                     .HasColumnType("timestamp with time zone");
@@ -1124,12 +1175,23 @@ partial class MusicHoarderDbContextModelSnapshot : ModelSnapshot
 
                 b.HasKey("Id");
 
+                b.HasIndex("ArtistId");
+
+                b.HasIndex("LabelId");
+
+                b.HasIndex("MasterId");
+
+                b.HasIndex("ReleaseId");
+
                 b.HasIndex("Status", "Id");
 
                 b.HasIndex("EntityKind", "EntityId", "Sequence")
                     .IsUnique();
 
-                b.ToTable("CatalogImages");
+                b.ToTable("CatalogImages", t =>
+                    {
+                        t.HasCheckConstraint("CK_CatalogImages_EntityKind", "\"EntityKind\" IN (0, 1, 2, 3)");
+                    });
             });
 
         modelBuilder.Entity("MusicHoarder.Api.Persistence.CatalogLabel", b =>
@@ -1375,54 +1437,48 @@ partial class MusicHoarderDbContextModelSnapshot : ModelSnapshot
 
         modelBuilder.Entity("MusicHoarder.Api.Persistence.CatalogProfileLock", b =>
             {
-                b.Property<Guid>("OwnerId")
-                    .HasColumnType("uuid")
-                    .HasColumnName("owner_id");
+                b.Property<Guid>("OwnerUserId")
+                    .HasColumnType("uuid");
 
-                b.Property<string>("Kind")
-                    .HasColumnType("text")
-                    .HasColumnName("kind");
+                b.Property<int>("EntityKind")
+                    .HasColumnType("integer");
 
-                b.Property<int>("CatalogId")
+                b.Property<int>("EntityId")
+                    .HasColumnType("integer");
+
+                b.Property<int>("Field")
+                    .HasColumnType("integer");
+
+                b.Property<int?>("ArtistId")
+                    .ValueGeneratedOnAddOrUpdate()
                     .HasColumnType("integer")
-                    .HasColumnName("catalog_id");
+                    .HasComputedColumnSql("CASE WHEN \"EntityKind\" = 0 THEN \"EntityId\" END", true);
 
-                b.Property<string>("Field")
-                    .HasColumnType("text")
-                    .HasColumnName("field");
+                b.Property<int?>("LabelId")
+                    .ValueGeneratedOnAddOrUpdate()
+                    .HasColumnType("integer")
+                    .HasComputedColumnSql("CASE WHEN \"EntityKind\" = 1 THEN \"EntityId\" END", true);
 
                 b.Property<long>("Revision")
-                    .HasColumnType("bigint")
-                    .HasColumnName("revision");
+                    .HasColumnType("bigint");
 
                 b.Property<string>("Value")
                     .IsRequired()
-                    .HasColumnType("text")
-                    .HasColumnName("value");
+                    .HasColumnType("text");
 
-                b.Property<int?>("artist_id")
-                    .ValueGeneratedOnAddOrUpdate()
-                    .HasColumnType("integer")
-                    .HasComputedColumnSql("CASE WHEN kind = 'artist' THEN catalog_id END", true);
+                b.HasKey("OwnerUserId", "EntityKind", "EntityId", "Field");
 
-                b.Property<int?>("label_id")
-                    .ValueGeneratedOnAddOrUpdate()
-                    .HasColumnType("integer")
-                    .HasComputedColumnSql("CASE WHEN kind = 'label' THEN catalog_id END", true);
+                b.HasIndex("ArtistId");
 
-                b.HasKey("OwnerId", "Kind", "CatalogId", "Field");
+                b.HasIndex("LabelId");
 
-                b.HasIndex("artist_id");
-
-                b.HasIndex("label_id");
-
-                b.ToTable("catalog_profile_locks", t =>
+                b.ToTable("CatalogProfileLocks", t =>
                     {
-                        t.HasCheckConstraint("CK_profile_lock_field", "field IN ('profile', 'country', 'realName', 'image')");
+                        t.HasCheckConstraint("CK_CatalogProfileLocks_EntityKind", "\"EntityKind\" IN (0, 1)");
 
-                        t.HasCheckConstraint("CK_profile_lock_kind", "kind IN ('artist', 'label')");
+                        t.HasCheckConstraint("CK_CatalogProfileLocks_Field", "\"Field\" IN (0, 1, 2, 3)");
 
-                        t.HasCheckConstraint("CK_profile_lock_revision", "revision > 0");
+                        t.HasCheckConstraint("CK_CatalogProfileLocks_Revision", "\"Revision\" > 0");
                     });
             });
 
@@ -1819,11 +1875,31 @@ partial class MusicHoarderDbContextModelSnapshot : ModelSnapshot
 
                 NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(id);
 
+                b.Property<int?>("ArtistId")
+                    .ValueGeneratedOnAddOrUpdate()
+                    .HasColumnType("integer")
+                    .HasComputedColumnSql("CASE WHEN \"EntityKind\" = 0 THEN \"EntityId\" END", true);
+
                 b.Property<int>("EntityId")
                     .HasColumnType("integer");
 
                 b.Property<int>("EntityKind")
                     .HasColumnType("integer");
+
+                b.Property<int?>("LabelId")
+                    .ValueGeneratedOnAddOrUpdate()
+                    .HasColumnType("integer")
+                    .HasComputedColumnSql("CASE WHEN \"EntityKind\" = 1 THEN \"EntityId\" END", true);
+
+                b.Property<int?>("MasterId")
+                    .ValueGeneratedOnAddOrUpdate()
+                    .HasColumnType("integer")
+                    .HasComputedColumnSql("CASE WHEN \"EntityKind\" = 2 THEN \"EntityId\" END", true);
+
+                b.Property<int?>("ReleaseId")
+                    .ValueGeneratedOnAddOrUpdate()
+                    .HasColumnType("integer")
+                    .HasComputedColumnSql("CASE WHEN \"EntityKind\" = 3 THEN \"EntityId\" END", true);
 
                 b.Property<int>("Sequence")
                     .HasColumnType("integer");
@@ -1835,10 +1911,21 @@ partial class MusicHoarderDbContextModelSnapshot : ModelSnapshot
 
                 b.HasKey("Id");
 
+                b.HasIndex("ArtistId");
+
+                b.HasIndex("LabelId");
+
+                b.HasIndex("MasterId");
+
+                b.HasIndex("ReleaseId");
+
                 b.HasIndex("EntityKind", "EntityId", "Sequence")
                     .IsUnique();
 
-                b.ToTable("CatalogUrls");
+                b.ToTable("CatalogUrls", t =>
+                    {
+                        t.HasCheckConstraint("CK_CatalogUrls_EntityKind", "\"EntityKind\" IN (0, 1, 2, 3)");
+                    });
             });
 
         modelBuilder.Entity("MusicHoarder.Api.Persistence.ChatConversation", b =>
@@ -4611,6 +4698,52 @@ partial class MusicHoarderDbContextModelSnapshot : ModelSnapshot
                 b.Navigation("Release");
             });
 
+        modelBuilder.Entity("MusicHoarder.Api.Persistence.CatalogExternalId", b =>
+            {
+                b.HasOne("MusicHoarder.Api.Persistence.CatalogArtist", null)
+                    .WithMany()
+                    .HasForeignKey("ArtistId")
+                    .OnDelete(DeleteBehavior.Cascade);
+
+                b.HasOne("MusicHoarder.Api.Persistence.CatalogLabel", null)
+                    .WithMany()
+                    .HasForeignKey("LabelId")
+                    .OnDelete(DeleteBehavior.Cascade);
+
+                b.HasOne("MusicHoarder.Api.Persistence.CatalogMaster", null)
+                    .WithMany()
+                    .HasForeignKey("MasterId")
+                    .OnDelete(DeleteBehavior.Cascade);
+
+                b.HasOne("MusicHoarder.Api.Persistence.CatalogRelease", null)
+                    .WithMany()
+                    .HasForeignKey("ReleaseId")
+                    .OnDelete(DeleteBehavior.Cascade);
+            });
+
+        modelBuilder.Entity("MusicHoarder.Api.Persistence.CatalogImage", b =>
+            {
+                b.HasOne("MusicHoarder.Api.Persistence.CatalogArtist", null)
+                    .WithMany()
+                    .HasForeignKey("ArtistId")
+                    .OnDelete(DeleteBehavior.Cascade);
+
+                b.HasOne("MusicHoarder.Api.Persistence.CatalogLabel", null)
+                    .WithMany()
+                    .HasForeignKey("LabelId")
+                    .OnDelete(DeleteBehavior.Cascade);
+
+                b.HasOne("MusicHoarder.Api.Persistence.CatalogMaster", null)
+                    .WithMany()
+                    .HasForeignKey("MasterId")
+                    .OnDelete(DeleteBehavior.Cascade);
+
+                b.HasOne("MusicHoarder.Api.Persistence.CatalogRelease", null)
+                    .WithMany()
+                    .HasForeignKey("ReleaseId")
+                    .OnDelete(DeleteBehavior.Cascade);
+            });
+
         modelBuilder.Entity("MusicHoarder.Api.Persistence.CatalogLabelSublabel", b =>
             {
                 b.HasOne("MusicHoarder.Api.Persistence.CatalogLabel", "Label")
@@ -4643,21 +4776,21 @@ partial class MusicHoarderDbContextModelSnapshot : ModelSnapshot
 
         modelBuilder.Entity("MusicHoarder.Api.Persistence.CatalogProfileLock", b =>
             {
-                b.HasOne("MusicHoarder.Api.Auth.User", null)
-                    .WithMany()
-                    .HasForeignKey("OwnerId")
-                    .OnDelete(DeleteBehavior.Cascade)
-                    .IsRequired();
-
                 b.HasOne("MusicHoarder.Api.Persistence.CatalogArtist", null)
                     .WithMany()
-                    .HasForeignKey("artist_id")
+                    .HasForeignKey("ArtistId")
                     .OnDelete(DeleteBehavior.Cascade);
 
                 b.HasOne("MusicHoarder.Api.Persistence.CatalogLabel", null)
                     .WithMany()
-                    .HasForeignKey("label_id")
+                    .HasForeignKey("LabelId")
                     .OnDelete(DeleteBehavior.Cascade);
+
+                b.HasOne("MusicHoarder.Api.Auth.User", null)
+                    .WithMany()
+                    .HasForeignKey("OwnerUserId")
+                    .OnDelete(DeleteBehavior.Cascade)
+                    .IsRequired();
             });
 
         modelBuilder.Entity("MusicHoarder.Api.Persistence.CatalogRelease", b =>
@@ -4731,6 +4864,29 @@ partial class MusicHoarderDbContextModelSnapshot : ModelSnapshot
                     .IsRequired();
 
                 b.Navigation("Release");
+            });
+
+        modelBuilder.Entity("MusicHoarder.Api.Persistence.CatalogUrl", b =>
+            {
+                b.HasOne("MusicHoarder.Api.Persistence.CatalogArtist", null)
+                    .WithMany()
+                    .HasForeignKey("ArtistId")
+                    .OnDelete(DeleteBehavior.Cascade);
+
+                b.HasOne("MusicHoarder.Api.Persistence.CatalogLabel", null)
+                    .WithMany()
+                    .HasForeignKey("LabelId")
+                    .OnDelete(DeleteBehavior.Cascade);
+
+                b.HasOne("MusicHoarder.Api.Persistence.CatalogMaster", null)
+                    .WithMany()
+                    .HasForeignKey("MasterId")
+                    .OnDelete(DeleteBehavior.Cascade);
+
+                b.HasOne("MusicHoarder.Api.Persistence.CatalogRelease", null)
+                    .WithMany()
+                    .HasForeignKey("ReleaseId")
+                    .OnDelete(DeleteBehavior.Cascade);
             });
 
         modelBuilder.Entity("MusicHoarder.Api.Persistence.ChatMessage", b =>
