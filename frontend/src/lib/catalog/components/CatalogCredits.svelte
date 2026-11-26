@@ -5,19 +5,25 @@
 
   type Props = {
     credits: CatalogCreditDto[];
+    ordered?: boolean;
     title?: string;
     class?: string;
   };
-  const { credits, title = 'Credits', class: className }: Props = $props();
+  const { credits, ordered = false, title = 'Credits', class: className }: Props = $props();
 
-  const groups = $derived(groupCreditsByRole(credits));
+  const headingId = $props.id();
+  const groups = $derived(
+    ordered
+      ? credits.map((credit) => ({ role: credit.role?.trim() || 'Credit', credits: [credit] }))
+      : groupCreditsByRole(credits)
+  );
 </script>
 
 {#if credits.length > 0}
-  <section class={cn('flex flex-col gap-3', className)} aria-labelledby="catalog-credits-heading">
-    <h2 id="catalog-credits-heading" class="text-title-2 md:text-lg">{title}</h2>
+  <section class={cn('flex flex-col gap-3', className)} aria-labelledby={headingId}>
+    <h2 id={headingId} class="text-title-2 md:text-lg">{title}</h2>
     <dl class="flex flex-col gap-3">
-      {#each groups as group (group.role)}
+      {#each groups as group, index (index)}
         <div>
           <dt class="text-muted-foreground text-footnote mb-1 md:text-xs">{group.role}</dt>
           <dd class="text-body flex flex-wrap gap-x-2 gap-y-1 md:text-sm">

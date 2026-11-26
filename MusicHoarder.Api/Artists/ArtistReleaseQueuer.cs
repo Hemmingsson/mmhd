@@ -79,7 +79,8 @@ public sealed class ArtistReleaseQueuer(
 
     internal async Task<ReleaseQueueResult> QueueTracklistAsync(Guid ownerId, string artistName,
         DeezerAlbumDetail detail, EnrichmentProvider provider, ArtistReleaseKinds kind,
-        WishlistItemOrigin origin, int trackBudget, bool requeueFailed, CancellationToken ct)
+        WishlistItemOrigin origin, int trackBudget, bool requeueFailed, CancellationToken ct,
+        IReadOnlySet<string>? queueOnlyDeezerTrackIds = null)
     {
         var opts = options.Value;
         var now = DateTime.UtcNow;
@@ -135,10 +136,20 @@ public sealed class ArtistReleaseQueuer(
         // album claim album completion keeps, widened to every origin.
         var claims = await ClaimsAsync(ownerId, ct);
 
-        var trackArtists = detail.Tracks
-            .Where(t => !string.IsNullOrWhiteSpace(t.Title))
-            .GroupBy(t => TitleNormalizer.NormalizeForSearch(t.Title))
-            .ToDictionary(g => g.Key, g => g.First(), StringComparer.Ordinal);
+        var subsetQueue = queueOnlyDeezerTrackIds is not null;
+        var trackArtists = subsetQueue
+            ? null
+            : detail.Tracks
+                .Where(t => !string.IsNullOrWhiteSpace(t.Title))
+                .GroupBy(t => TitleNormalizer.NormalizeForSearch(t.Title))
+                .ToDictionary(g => g.Key, g => g.First(), StringComparer.Ordinal);
+        Dictionary<(int Disc, int Track), DeezerAlbumTrackItem>? byEditionPosition = subsetQueue
+            ? detail.Tracks.ToDictionary(t => (t.DiscNumber, t.TrackNumber))
+            : null;
+        var existingDeezerIds = subsetQueue
+            ? existing.Select(w => w.DeezerTrackId).Where(id => !string.IsNullOrWhiteSpace(id))
+                .ToHashSet(StringComparer.Ordinal)
+            : null;
 
         var missing = new List<(CanonicalAlbumTrack Track, string Artist, string? DeezerId)>();
         int alreadyOwned = 0, alreadyQueued = 0;
@@ -152,17 +163,35 @@ public sealed class ArtistReleaseQueuer(
                 continue;
             }
 
-            if (titleKey.Length > 0 && existingKeys.Contains(titleKey))
+            var source = ResolveEditionTrack(track, titleKey, trackArtists, byEditionPosition);
+            var trackArtist = string.IsNullOrWhiteSpace(source?.Artist) ? albumArtist : source!.Artist!;
+            var deezerId = source?.Id;
+            if (queueOnlyDeezerTrackIds is not null && (deezerId is null || !queueOnlyDeezerTrackIds.Contains(deezerId)))
+                continue;
+
+            if (subsetQueue)
+            {
+                if (deezerId is not null && existingDeezerIds!.Contains(deezerId))
+                {
+                    alreadyQueued++;
+                    continue;
+                }
+            }
+            else if (titleKey.Length > 0 && existingKeys.Contains(titleKey))
             {
                 alreadyQueued++;
                 continue;
             }
 
-            var source = trackArtists.GetValueOrDefault(titleKey);
-            var trackArtist = string.IsNullOrWhiteSpace(source?.Artist) ? albumArtist : source!.Artist!;
-            var deezerId = source?.Id;
-            if ((deezerId is not null && claims.DeezerIds.Contains(deezerId))
-                || (ClaimKey(trackArtist, track.Title) is { } claim && claims.Tracks.Contains(claim)))
+            if (deezerId is not null && claims.DeezerIds.Contains(deezerId))
+            {
+                alreadyQueued++;
+                continue;
+            }
+
+            if (!subsetQueue
+                && ClaimKey(trackArtist, track.Title) is { } claim
+                && claims.Tracks.Contains(claim))
             {
                 alreadyQueued++;
                 continue;
@@ -387,6 +416,17 @@ public sealed class ArtistReleaseQueuer(
         }
 
         return found;
+    }
+
+    private static DeezerAlbumTrackItem? ResolveEditionTrack(
+        CanonicalAlbumTrack track,
+        string titleKey,
+        Dictionary<string, DeezerAlbumTrackItem>? byTitle,
+        Dictionary<(int Disc, int Track), DeezerAlbumTrackItem>? byPosition)
+    {
+        if (byPosition is not null && track.TrackNumber > 0)
+            return byPosition.GetValueOrDefault((track.DiscNumber, track.TrackNumber));
+        return byTitle?.GetValueOrDefault(titleKey);
     }
 
     private static (string, string)? ClaimKey(string? artist, string? title)

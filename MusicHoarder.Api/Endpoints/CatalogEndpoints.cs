@@ -38,6 +38,7 @@ public static class CatalogEndpoints
         group.MapGet("/masters/{id:int}", GetMaster);
         group.MapGet("/releases", ListReleases);
         group.MapGet("/releases/{id:int}", GetRelease);
+        group.MapPut("/releases/{id:int}/personal-tags", AddPersonalTag);
         group.MapGet("/tracks", ListTracks);
         group.MapGet("/styles", ListStyles);
         group.MapGet("/facets", GetFacets);
@@ -50,10 +51,25 @@ public static class CatalogEndpoints
         return app;
     }
 
-    private static async Task RefreshDetailAsync(Func<CancellationToken, Task> refresh, CancellationToken ct)
+    internal static async Task<IResult> AddPersonalTag(int id, [FromBody] string term,
+        ICurrentUserAccessor viewer, MusicHoarderDbContext db, CancellationToken ct)
+    {
+        if (viewer.UserId == Guid.Empty) return Results.Unauthorized();
+        if (string.IsNullOrWhiteSpace(term) || term.Trim().Length > 128) return Results.BadRequest();
+        if (!await db.CatalogReleases.AnyAsync(r => r.Id == id, ct)) return Results.NotFound();
+        await db.Database.ExecuteSqlAsync($"""
+            INSERT INTO "EditionPersonalTags" ("UserId", "ReleaseId", "Term")
+            VALUES ({viewer.UserId}, {id}, {term.Trim()}) ON CONFLICT DO NOTHING
+            """, ct);
+        return Results.NoContent();
+    }
+
+    private static readonly TimeSpan DetailTimeout = TimeSpan.FromSeconds(90);
+
+    private static async Task RefreshDetailAsync(Func<CancellationToken, Task> refresh, CancellationToken ct, TimeSpan? timeout = null)
     {
         using var budget = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        budget.CancelAfter(TimeSpan.FromSeconds(90));
+        budget.CancelAfter(timeout ?? DetailTimeout);
         try
         {
             await refresh(budget.Token);
@@ -226,11 +242,14 @@ public static class CatalogEndpoints
         [AsParameters] CatalogReleaseQuery query, ICatalogQueryService catalog, CancellationToken ct) =>
         Results.Ok(await catalog.ListReleasesAsync(query, ct));
 
-    internal static async Task<IResult> GetRelease(int id, ICatalogQueryService catalog, ICatalogFetcher fetcher, CancellationToken ct)
+    internal static Task<IResult> GetRelease(int id, ICatalogQueryService catalog, ICatalogFetcher fetcher, CancellationToken ct) =>
+        GetReleaseWithBudget(id, catalog, fetcher, ct, DetailTimeout);
+
+    internal static async Task<IResult> GetReleaseWithBudget(int id, ICatalogQueryService catalog, ICatalogFetcher fetcher, CancellationToken ct, TimeSpan timeout)
     {
         var dto = await catalog.GetReleaseAsync(id, ct);
         if (dto is null) return Results.NotFound();
-        await RefreshDetailAsync(token => fetcher.EnsureReleaseAsync(dto.DiscogsId, ct: token), ct);
+        await RefreshDetailAsync(token => fetcher.RefreshReleaseDetailAsync(dto.DiscogsId, token, ct), ct, timeout);
         return Results.Ok(await catalog.GetReleaseAsync(id, ct));
     }
 
@@ -261,15 +280,53 @@ public static class CatalogEndpoints
         return dto is null ? Results.NotFound() : Results.Ok(dto);
     }
 
-    public sealed record CatalogAcquireRequest(string? ProviderEditionId = null);
+    public sealed record CatalogAcquireTrackRequest(int Sequence, string? Position = null);
+
+    public sealed record CatalogAcquireRequest(
+        string? ProviderEditionId = null,
+        IReadOnlyList<CatalogAcquireTrackRequest>? Tracks = null);
 
     internal static async Task<IResult> Acquire(
         int id,
         CatalogAcquireRequest? body,
         ICatalogAcquisitionService acquisition,
+        CatalogTrackAcquisitionService trackAcquisition,
         ICurrentUserAccessor currentUser,
         CancellationToken ct)
     {
+        // Null or empty Tracks keeps the legacy scored-edition path. Only a non-empty
+        // position list uses CatalogTrackAcquisitionService.
+        if (body?.Tracks is { Count: > 0 })
+        {
+            if (string.IsNullOrWhiteSpace(body.ProviderEditionId))
+            {
+                return Results.BadRequest(new CatalogAcquireResultDto(
+                    "invalid", 0, null, "providerEditionId is required when tracks are specified.", []));
+            }
+
+            var positions = body.Tracks.Select(t => new CatalogTrackPosition(t.Sequence, t.Position)).ToList();
+            var trackResult = await trackAcquisition.AcquireAsync(
+                currentUser.UserId, id, new(body.ProviderEditionId, positions), ct);
+            var mapped = new CatalogAcquireResultDto(
+                trackResult.Status,
+                trackResult.Queued,
+                body.ProviderEditionId,
+                TrackAcquireMessage(trackResult),
+                [],
+                trackResult.AlreadyOwned,
+                trackResult.AlreadyQueued,
+                trackResult.Capped,
+                trackResult.Tracks.Select(t => new CatalogAcquireTrackOutcomeDto(
+                    t.Sequence, t.Position, t.Title, t.Status, t.Reason)).ToList());
+
+            return mapped.Status switch
+            {
+                "not-found" => Results.NotFound(mapped),
+                "unavailable" => Results.Conflict(mapped),
+                _ => Results.Ok(mapped),
+            };
+        }
+
         var result = await acquisition.AcquireAsync(currentUser.UserId, id, body?.ProviderEditionId, ct);
         return result.Status switch
         {
@@ -278,6 +335,14 @@ public static class CatalogEndpoints
             _ => Results.Ok(result),
         };
     }
+
+    private static string? TrackAcquireMessage(CatalogTrackAcquireResult result) => result.Status switch
+    {
+        "queued" => result.Queued == 1 ? "1 track queued" : $"{result.Queued} tracks queued",
+        "partial" => $"{result.Queued} queued · {result.AlreadyOwned} owned · {result.AlreadyQueued} already queued",
+        "unavailable" => "No tracks could be queued for this edition.",
+        _ => null,
+    };
 
     /// <summary>
     /// Streams a downloaded catalog image from <c>Discogs:ImageDirectory</c> + <see cref="CatalogImage.LocalPath"/>.

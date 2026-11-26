@@ -22,6 +22,7 @@ public static class SongsEndpoints
 {
     public static IEndpointRouteBuilder MapSongsEndpoints(this IEndpointRouteBuilder app)
     {
+        ReviewCoverEndpoints.Map(app);
         app.MapGet("/songs", ListSongs).WithName("ListSongs").WithLibraryChangeEtag();
         app.MapGet("/songs/{id:int}/enrichment-detail", GetEnrichmentDetail)
             .WithName("GetEnrichmentDetail")
@@ -1444,7 +1445,10 @@ public static class SongsEndpoints
             // restoreOriginal (the Inbox's Undo) can put them back. A no-op when an earlier match
             // already captured the file's originals.
             song.CaptureOriginalMetadata();
+            if (request.UseEmbedded) song.UseEmbeddedMetadata();
 
+            if (request.Label is not null) song.Label = string.IsNullOrWhiteSpace(request.Label) ? null : request.Label.Trim();
+            if (request.CatalogNumber is not null) song.CatalogNumber = string.IsNullOrWhiteSpace(request.CatalogNumber) ? null : request.CatalogNumber.Trim();
             if (request.Artist is not null) song.Artist = request.Artist;
             if (request.Album is not null) song.Album = request.Album;
             if (request.Title is not null) song.Title = request.Title;
@@ -1561,6 +1565,23 @@ public static class SongsEndpoints
         if (song is null)
             return Results.NotFound(new { message = $"Song with id {id} not found." });
 
+        // An edition ID identifies the release across tracks. Keep competing pairs intact.
+        var hasReleaseId = !string.IsNullOrWhiteSpace(song.MusicBrainzReleaseId);
+        var librarySuggestions = song.EnrichmentStatus == EnrichmentStatus.NeedsReview && (hasReleaseId || song.DiscogsReleaseId.HasValue)
+            ? await db.Songs.AsNoTracking()
+                .Where(s => s.Id != id && s.OwnerUserId == song.OwnerUserId && s.DeletedAtUtc == null
+                    && s.EnrichmentStatus == EnrichmentStatus.Matched
+                    && (s.Label != null || s.CatalogNumber != null)
+                    && ((hasReleaseId && s.MusicBrainzReleaseId == song.MusicBrainzReleaseId)
+                        || (song.DiscogsReleaseId.HasValue && s.DiscogsReleaseId == song.DiscogsReleaseId))
+                    && (!hasReleaseId || s.MusicBrainzReleaseId == null || s.MusicBrainzReleaseId == song.MusicBrainzReleaseId)
+                    && (!song.DiscogsReleaseId.HasValue || s.DiscogsReleaseId == null || s.DiscogsReleaseId == song.DiscogsReleaseId))
+                .GroupBy(s => new { s.Label, s.CatalogNumber })
+                .Select(g => new { label = g.Key.Label, catalogNumber = g.Key.CatalogNumber, trackCount = g.Count() })
+                .OrderByDescending(g => g.trackCount).ThenBy(g => g.label).ThenBy(g => g.catalogNumber)
+                .ToListAsync()
+            : [];
+
         // "Embedded" tags = the file's original tags. Once an enrichment match is applied we snapshot
         // them into Original*; before that the live row still holds the untouched embedded tags. When
         // nothing was captured, fall back to the current row so the review UI's EMBEDDED column shows
@@ -1569,6 +1590,15 @@ public static class SongsEndpoints
         var captured = song.OriginalMetadataCaptured;
         var source = new
         {
+            label = captured ? song.OriginalLabel : song.Label,
+            catalogNumber = captured ? song.OriginalCatalogNumber : song.CatalogNumber,
+            artists = captured ? song.OriginalArtists : song.Artists,
+            releaseTypePrimary = captured ? song.OriginalReleaseTypePrimary : song.ReleaseTypePrimary,
+            releaseTypes = captured ? song.OriginalReleaseTypes : song.ReleaseTypes,
+            isCompilation = captured ? song.OriginalIsCompilation : song.IsCompilation,
+            discNumber = captured ? song.OriginalDiscNumber : song.DiscNumber,
+            totalDiscs = captured ? song.OriginalTotalDiscs : song.TotalDiscs,
+            totalTracks = captured ? song.OriginalTotalTracks : song.TotalTracks,
             capturedAtUtc = captured ? song.OriginalMetadataCapturedAtUtc : null,
             title = captured ? song.OriginalTitle : song.Title,
             artist = captured ? song.OriginalArtist : song.Artist,
@@ -1583,6 +1613,30 @@ public static class SongsEndpoints
 
         var current = new
         {
+            genre = song.Genre,
+            tags = song.Tags,
+            artists = song.Artists,
+            artistSort = song.ArtistSort,
+            albumArtistSort = song.AlbumArtistSort,
+            composer = song.Composer,
+            copyright = song.Copyright,
+            releaseDate = song.ReleaseDate,
+            originalReleaseDate = song.OriginalReleaseDate,
+            releaseTypePrimary = song.ReleaseTypePrimary,
+            releaseTypes = song.ReleaseTypes,
+            isCompilation = song.IsCompilation,
+            discNumber = song.DiscNumber,
+            totalDiscs = song.TotalDiscs,
+            totalTracks = song.TotalTracks,
+            upc = song.Upc,
+            musicBrainzReleaseGroupId = song.MusicBrainzReleaseGroupId,
+            artistMusicBrainzIds = song.ArtistMusicBrainzIds,
+            albumArtistMusicBrainzId = song.AlbumArtistMusicBrainzId,
+            discogsReleaseId = song.DiscogsReleaseId,
+            discogsMasterId = song.DiscogsMasterId,
+            discogsArtistId = song.DiscogsArtistId,
+            label = song.Label,
+            catalogNumber = song.CatalogNumber,
             title = song.Title,
             artist = song.Artist,
             albumArtist = song.AlbumArtist,
@@ -1637,6 +1691,8 @@ public static class SongsEndpoints
         return Results.Ok(new
         {
             id = song.Id,
+            filenameSuggestion = Metadata.ReleaseFilenameSuggestion.From(song.FileName),
+            librarySuggestions,
             sourcePath = song.SourcePath,
             fileName = song.FileName,
             destinationPath = song.DestinationPath,
@@ -1713,6 +1769,8 @@ public static class SongsEndpoints
     internal static List<object> BuildMetadataDiff(SongMetadata s)
     {
         var diff = new List<object>();
+        AddIfChanged(diff, "label", s.OriginalLabel, s.Label);
+        AddIfChanged(diff, "catalogNumber", s.OriginalCatalogNumber, s.CatalogNumber);
         AddIfChanged(diff, "title", s.OriginalTitle, s.Title);
         AddIfChanged(diff, "artist", s.OriginalArtist, s.Artist);
         AddIfChanged(diff, "albumArtist", s.OriginalAlbumArtist, s.AlbumArtist);
@@ -1748,6 +1806,32 @@ public static class SongsEndpoints
             if (r is null) return null;
             return new
             {
+                coverUrl = r.CoverUrl ?? (Guid.TryParse(r.MusicBrainzReleaseId, out var releaseId)
+                    ? $"https://coverartarchive.org/release/{releaseId}/front-250" : null),
+                genre = r.Genre,
+                tags = r.Tags,
+                artists = r.Artists,
+                artistSort = r.ArtistSort,
+                albumArtistSort = r.AlbumArtistSort,
+                composer = r.Composer,
+                copyright = r.Copyright,
+                releaseDate = r.ReleaseDate,
+                originalReleaseDate = r.OriginalReleaseDate,
+                releaseTypePrimary = r.ReleaseTypePrimary,
+                releaseTypes = r.ReleaseTypes,
+                isCompilation = r.IsCompilation,
+                discNumber = r.DiscNumber,
+                totalDiscs = r.TotalDiscs,
+                totalTracks = r.TotalTracks,
+                upc = r.Upc,
+                musicBrainzReleaseGroupId = r.MusicBrainzReleaseGroupId,
+                artistMusicBrainzIds = r.ArtistMusicBrainzIds,
+                albumArtistMusicBrainzId = r.AlbumArtistMusicBrainzId,
+                discogsReleaseId = r.DiscogsReleaseId,
+                discogsMasterId = r.DiscogsMasterId,
+                discogsArtistId = r.DiscogsArtistId,
+                label = r.Label,
+                catalogNumber = r.CatalogNumber,
                 title = r.Title,
                 artist = r.Artist,
                 albumArtist = r.AlbumArtist,

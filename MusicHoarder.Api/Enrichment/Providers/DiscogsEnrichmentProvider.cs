@@ -114,6 +114,7 @@ public sealed class DiscogsEnrichmentProvider(
         var confidence = track is null ? match.Confidence - 0.1 : match.Confidence;
 
         return new EnrichmentProviderResult(
+            CoverUrl: release.Images?.FirstOrDefault()?.Uri,
             Artist: artist,
             AlbumArtist: albumArtist,
             Title: track?.Title ?? song.Title,

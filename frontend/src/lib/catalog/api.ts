@@ -210,9 +210,14 @@ export function fetchCatalogAvailability(releaseId: number): Promise<CatalogAvai
  * Queue a release for acquisition. HTTP 409 returns the body with status `"unavailable"`
  * (purchase links, nothing queued) instead of throwing.
  */
+export type CatalogAcquireTrackRequest = { sequence: number; position?: string | null };
+
 export async function acquireCatalogRelease(
   releaseId: number,
-  body: { providerEditionId?: string | null } = {}
+  body: {
+    providerEditionId?: string | null;
+    tracks?: CatalogAcquireTrackRequest[] | null;
+  } = {}
 ): Promise<CatalogAcquireResultDto> {
   const path = `${BASE}/releases/${releaseId}/acquire`;
   const response = await fetch(`${API_PREFIX}${path}`, {
@@ -373,5 +378,12 @@ export function queueDiscogsReleases(ids: number[]): Promise<AcquireReleasesResu
   return requestJson(`${BASE}/discogs/releases/queue`, {
     method: 'POST',
     body: JSON.stringify(ids)
+  });
+}
+
+export function addEditionTag(id: number, term: string): Promise<void> {
+  return requestJson(`${BASE}/releases/${id}/personal-tags`, {
+    method: 'PUT',
+    body: JSON.stringify(term)
   });
 }

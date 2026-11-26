@@ -873,15 +873,7 @@ public class LibraryBuilderService(
             return map;
         }
 
-        var allMembers = await db.Songs
-            .IgnoreQueryFilters()
-            .AsNoTracking()
-            .Where(s => s.DeletedAtUtc == null && !s.IsSynthetic)
-            // AlbumGroupKey carries OwnerUserId, so a demo album can't cross into an owner's election;
-            // excluded anyway since demo rows never build.
-            .ExcludingDemoTenant()
-            .Where(s => !s.IsDuplicate && !s.IsUnreleased)
-            .Where(s => s.EnrichmentStatus == EnrichmentStatus.Matched)
+        var allMembers = await ElectionMembers(db.Songs.IgnoreQueryFilters())
             .ToListAsync(ct);
 
         var grouped = allMembers
@@ -896,6 +888,16 @@ public class LibraryBuilderService(
 
         return map;
     }
+
+    internal static IQueryable<SongMetadata> ElectionMembers(IQueryable<SongMetadata> songs) =>
+        songs
+            .AsNoTracking()
+            .Where(s => s.DeletedAtUtc == null && !s.IsSynthetic)
+            // AlbumGroupKey carries OwnerUserId, so a demo album can't cross into an owner's election;
+            // excluded anyway since demo rows never build.
+            .ExcludingDemoTenant()
+            .Where(s => !s.IsDuplicate && !s.IsUnreleased)
+            .Where(s => s.EnrichmentStatus == EnrichmentStatus.Matched);
 
     // The reconciled identity for a candidate's logical album, or null when reconciliation is disabled,
     // the map has no election for it, or the track keeps its own per-song tags (NeedsReview/unreleased).

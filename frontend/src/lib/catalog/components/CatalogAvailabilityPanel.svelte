@@ -20,9 +20,11 @@
   type Props = {
     releaseId: number;
     discogsId: number;
+    providerEditionId?: string | null;
     class?: string;
   };
-  const { releaseId, discogsId, class: className }: Props = $props();
+  let { releaseId, discogsId, providerEditionId = $bindable<string | null>(null), class: className }: Props =
+    $props();
 
   let searchQueued = $state(false);
   let reloadToken = $state(0);
@@ -43,6 +45,25 @@
   function editionId(availability: CatalogAvailabilityDto): string | null {
     return selectedEdition ?? availability.editions[0]?.editionId ?? null;
   }
+
+  $effect(() => {
+    providerEditionId = selectedEdition;
+  });
+
+  // Default the radio after load — never write state from markup
+  // (editions present → render-time write aborted the {:then} branch).
+  $effect(() => {
+    let cancelled = false;
+    void availabilityPromise.then((availability) => {
+      if (cancelled) return;
+      if (selectedEdition == null && availability.editions[0]) {
+        selectedEdition = availability.editions[0].editionId;
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  });
 
   async function acquire(availability: CatalogAvailabilityDto) {
     busy = true;

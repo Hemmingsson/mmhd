@@ -161,6 +161,61 @@ public class ListAlbumsTests
         Assert.Equal("Yandhi", Assert.Single(albums).Title);
     }
 
+    [Fact]
+    public async Task OwnerIdentities_linked_album_title_flips_with_flag_and_rollback_reads_legacy_columns()
+  {
+    var options = NewOptions();
+    var song = Built(1, "Band", "Legacy spelling", "/dest/Band/Legacy spelling/01.flac");
+    await Seed(options, song);
+    await SeedOwnerAlbumLink(options, song.Id, TestUsers.OwnerId, "Band", "Linked spelling");
+
+    var legacy = Assert.Single(await List(options, Admin(TestUsers.OwnerId), ownerIdentities: false));
+    Assert.Equal("Legacy spelling", legacy.Title);
+
+    var linked = Assert.Single(await List(options, Admin(TestUsers.OwnerId), ownerIdentities: true));
+    Assert.Equal("Linked spelling", linked.Title);
+
+    Assert.Equal("Legacy spelling", Assert.Single(await List(options, Admin(TestUsers.OwnerId), ownerIdentities: false)).Title);
+  }
+
+    [Fact]
+    public async Task OwnerIdentities_two_owners_each_see_their_own_linked_title_reversed_from_legacy()
+  {
+    var options = NewOptions();
+    await SeedUser(options, SecondAdminId, "other@example.com", "Other");
+
+    var ownerSong = Built(1, "Band", "Owner legacy", "/dest/Band/Owner legacy/01.flac");
+    var otherSong = Built(2, "Band", "Other legacy", "/dest/Band/Other legacy/01.flac");
+    otherSong.OwnerUserId = SecondAdminId;
+    await Seed(options, ownerSong, otherSong);
+    await SeedOwnerAlbumLink(options, 1, TestUsers.OwnerId, "Band", "Owner linked");
+    await SeedOwnerAlbumLink(options, 2, SecondAdminId, "Band", "Other linked");
+
+    Assert.Equal("Owner legacy",
+      Assert.Single(await List(options, Admin(TestUsers.OwnerId), ownerIdentities: false)).Title);
+    Assert.Equal("Other legacy",
+      Assert.Single(await List(options, Admin(SecondAdminId), ownerIdentities: false)).Title);
+    Assert.Equal("Owner linked",
+      Assert.Single(await List(options, Admin(TestUsers.OwnerId), ownerIdentities: true)).Title);
+    Assert.Equal("Other linked",
+      Assert.Single(await List(options, Admin(SecondAdminId), ownerIdentities: true)).Title);
+  }
+
+    [Fact]
+    public async Task OwnerIdentities_does_not_change_grantee_album_cards()
+  {
+    var options = NewOptions();
+    var song = Built(1, "Daft Punk", "Legacy grant", "/dest/Daft Punk/Legacy grant/01.flac");
+    await Seed(options, song);
+    await SeedOwnerAlbumLink(options, 1, TestUsers.OwnerId, "Daft Punk", "Linked grant");
+    await GrantAlbum(options, "daft punk", "legacy grant");
+
+    var without = Assert.Single(await List(options, Member(TestUsers.FriendId), ownerIdentities: false));
+    var with = Assert.Single(await List(options, Member(TestUsers.FriendId), ownerIdentities: true));
+    Assert.Equal(without.Title, with.Title);
+    Assert.Equal("Legacy grant", without.Title);
+  }
+
     // ── helpers ───────────────────────────────────────────────────────────────
 
     private static CurrentUser Admin(Guid id) => new(id, "admin@test.local", UserRole.Admin, "Admin");
@@ -178,12 +233,13 @@ public class ListAlbumsTests
         bool merge = true,
         string? artist = null,
         string? year = null,
-        bool unreleased = false)
+        bool unreleased = false,
+        bool ownerIdentities = false)
     {
         await using var db = new MusicHoarderDbContext(options, new TestCurrentUserAccessor(caller));
         var result = await AlbumsEndpoints.ListAlbums(
             db, TestLibraryScope.For(caller), CancellationToken.None,
-            builtOnly, merge, artist, year, unreleased);
+            builtOnly, merge, artist, year, unreleased, ownerIdentities);
         var payload = result.GetType().GetProperty("Value")!.GetValue(result)!;
         return (List<AlbumSummaryDto>)payload.GetType().GetProperty("Albums")!.GetValue(payload)!;
     }
@@ -193,6 +249,30 @@ public class ListAlbumsTests
     {
         await using var db = new MusicHoarderDbContext(options);
         db.Songs.AddRange(songs);
+        await db.SaveChangesAsync();
+    }
+
+    private static async Task SeedOwnerAlbumLink(
+        DbContextOptions<MusicHoarderDbContext> options,
+        int songId,
+        Guid ownerId,
+        string artistName,
+        string albumTitle)
+    {
+        await using var db = new MusicHoarderDbContext(options);
+        var nextArtist = await db.Set<OwnerArtist>().Select(a => (int?)a.Id).MaxAsync() ?? 0;
+        var artistId = nextArtist + 1;
+        var nextAlbum = await db.Set<OwnerAlbum>().Select(a => (int?)a.Id).MaxAsync() ?? 0;
+        var albumId = nextAlbum + 1;
+        db.Set<OwnerArtist>().Add(new OwnerArtist { OwnerUserId = ownerId, Id = artistId, Name = artistName });
+        db.Set<OwnerAlbum>().Add(new OwnerAlbum { OwnerUserId = ownerId, Id = albumId, ArtistId = artistId, Title = albumTitle });
+        db.Set<OwnerSongIdentity>().Add(new OwnerSongIdentity
+        {
+            OwnerUserId = ownerId,
+            SongId = songId,
+            AlbumId = albumId,
+            ReleaseId = null,
+        });
         await db.SaveChangesAsync();
     }
 

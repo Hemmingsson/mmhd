@@ -45,7 +45,8 @@ public record EnrichmentProviderResult(
     long? DiscogsReleaseId = null,
     long? DiscogsMasterId = null,
     long? DiscogsArtistId = null,
-    string[]? Tags = null);
+    string[]? Tags = null,
+    string? CoverUrl = null);
 
 public abstract record ProviderOutcome;
 public sealed record ProviderMatched(EnrichmentProviderResult Result) : ProviderOutcome;

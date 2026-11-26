@@ -57,6 +57,10 @@ public sealed partial class MemberWriteGuardMiddleware
         // token is the credential; these grant nothing an anonymous caller lacks.
         Exact("POST", "/api/auth/request-link"),
         Exact("POST", "/api/auth/consume"),
+        // Demo sign-in while still holding a member/demo session (account switcher parks the
+        // current one). Same allowlist rule as DemoReadOnlyMiddleware — without it a member
+        // clicking "Try the demo" gets 403 and the callback looks like sign-in failed.
+        Exact("POST", "/api/auth/demo-login"),
 
         // Playback sync between the caller's own devices: report this device's player, and
         // remote-control or hand over to another of the caller's devices. Keyed by the caller's

@@ -8,9 +8,18 @@
   import { ScrollArea } from '#lib/components/ui/scroll-area/index.ts';
   import { Skeleton } from '#lib/components/ui/skeleton/index.ts';
   import PageToolbarV2 from '#lib/components/v2/PageToolbarV2.svelte';
+  import { catalogToolbarBack } from '#lib/catalog/catalog-back.ts';
+  import { IsMobile } from '#lib/hooks/is-mobile.svelte.ts';
   import { profileParts } from '#lib/library/library-profile.ts';
   import { tabMemory } from '#lib/stores/tab-memory.svelte.ts';
 
+  const mobile = new IsMobile();
+  const catalogBack = $derived(
+    catalogToolbarBack(mobile.current, page.url, page.data.user, {
+      label: 'Catalog',
+      href: '/catalog?tab=labels'
+    })
+  );
   const id = $derived(Number(page.params.id));
   const detailPromise = $derived(
     Number.isFinite(id) ? fetchCatalogLabel(id) : Promise.reject(new Error('Invalid label id'))
@@ -28,7 +37,7 @@
       <PageToolbarV2
         title="Label"
         meta="Loading…"
-        back={{ label: 'Catalog', href: '/catalog?tab=labels' }}
+        back={catalogBack}
         grouped
       />
       <div class="mx-auto flex w-full max-w-3xl flex-col gap-4 px-4 pb-10 md:px-7" aria-busy="true">
@@ -42,7 +51,7 @@
       <PageToolbarV2
         title={detail.name}
         meta={`${detail.releaseTotal} release${detail.releaseTotal === 1 ? '' : 's'}`}
-        back={{ label: 'Catalog', href: '/catalog?tab=labels' }}
+        back={catalogBack}
         grouped
       />
       <div class="mx-auto flex w-full max-w-3xl flex-col gap-8 px-4 pb-10 md:px-7">
@@ -135,7 +144,7 @@
     {:catch err}
       <PageToolbarV2
         title="Label"
-        back={{ label: 'Catalog', href: '/catalog?tab=labels' }}
+        back={catalogBack}
         grouped
       />
       <div class="mx-auto flex w-full max-w-3xl flex-col gap-3 px-4 py-10 md:px-7" role="alert">

@@ -208,4 +208,28 @@ public class CatalogQueryServiceTests
         Assert.Contains("Basic Channel", detail.LibraryArtistNames);
         Assert.True(detail.Discography[0].Owned);
     }
+
+    [Fact]
+    public async Task GetArtist_OwnedReleases_CountsMasterLinkedSongsWithoutReleaseId()
+    {
+        await using var db = CatalogTestKit.NewContext(CatalogTestKit.OwnerA);
+        var graph = CatalogTestKit.SeedDiscogsOnlyRelease(db);
+        // Live Discogs artist pages list masters; library songs often stamp only DiscogsMasterId.
+        var entry = Assert.Single(
+            db.CatalogDiscographyEntries.Where(e =>
+                e.OwnerKind == CatalogDiscographyOwner.Artist && e.OwnerId == graph.Artist.Id));
+        entry.ItemKind = CatalogEntityKind.Master;
+        entry.ItemDiscogsId = graph.Master.DiscogsId;
+        entry.ReleaseId = null;
+        var song = CatalogTestKit.AddOwnedSong(
+            db, CatalogTestKit.OwnerA, graph.Release, "Lyot (Reduce)", graph.Artist.DiscogsId);
+        song.DiscogsReleaseId = null;
+        await db.SaveChangesAsync();
+
+        var detail = await new CatalogQueryService(db).GetArtistAsync(graph.Artist.Id);
+        Assert.NotNull(detail);
+        Assert.Contains(detail.Discography, d => d.Owned && d.Kind == "master");
+        Assert.Equal(detail.Discography.Count(d => d.Owned), detail.Ownership.OwnedReleases);
+        Assert.Equal(1, detail.Ownership.OwnedReleases);
+    }
 }

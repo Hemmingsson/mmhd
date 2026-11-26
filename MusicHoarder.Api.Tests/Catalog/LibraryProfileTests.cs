@@ -30,22 +30,23 @@ public class LibraryProfileTests
     }
 
     [Fact]
-    public void FallbackFillsMissingFieldsWithoutReplacingDiscogsMetadata()
+    public void MergeListsFillsAliasesMembersAndLinksWithoutReplacingDiscogsGroups()
     {
         var primary = new LibraryProfile("Artist", "Discogs bio", null, "Real name", null, null,
             [], [new("Discogs group", "https://www.discogs.com/artist/1")], ["Existing"], [], null);
         var fallback = new MusicHoarder.Api.Enrichment.MusicBrainzArtistProfile(
             "https://musicbrainz.org/artist/test", "Other bio", "SE", ["Existing", "Alias"],
             ["javascript:alert(1)", "https://example.org"], [new("Member", "https://musicbrainz.org/artist/member", true)]);
-        var merged = LibraryProfiles.MergeArtistProfile(primary, fallback);
+        var observation = new MusicHoarder.Api.Catalog.Selection.MusicBrainzObservation<MusicHoarder.Api.Enrichment.MusicBrainzArtistProfile>(
+            fallback, new MusicHoarder.Api.Catalog.Selection.ProfileEvidence("musicbrainz", "v1", "only-source", null));
+        var merged = LibraryProfiles.MergeLists(primary, observation);
         Assert.Equal("Discogs bio", merged.Profile);
         Assert.Equal("Real name", merged.RealName);
-        Assert.Equal("SE", merged.Country);
         Assert.Equal(2, merged.Variations.Count);
         Assert.Equal("Discogs group", Assert.Single(merged.Groups).Name);
         Assert.Equal("Member", Assert.Single(merged.Members!).Name);
         Assert.DoesNotContain(merged.Links, l => l.StartsWith("javascript:"));
-        Assert.Equal("Other bio", LibraryProfiles.MergeArtistProfile(primary with { Profile = " " }, fallback).Profile);
+        Assert.Contains(merged.Links, l => l.StartsWith("https://example.org", StringComparison.Ordinal));
     }
 
     [Theory]

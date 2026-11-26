@@ -123,12 +123,15 @@ public class CatalogEndpointsTests
         await using var db = CatalogTestKit.NewContext();
         var graph = CatalogTestKit.SeedDiscogsOnlyRelease(db);
         var queuer = new SpyQueuer();
-        var acquisition = new CatalogAcquisitionService(
-            db, new EmptyDeezer(), queuer,
-            Microsoft.Extensions.Options.Options.Create(new MusicEnricherOptions { SourceDirectory = "/s", DestinationDirectory = "/d" }));
+        var opts = Microsoft.Extensions.Options.Options.Create(new MusicEnricherOptions { SourceDirectory = "/s", DestinationDirectory = "/d" });
+        var acquisition = new CatalogAcquisitionService(db, new EmptyDeezer(), queuer, opts);
+        var tracks = new CatalogTrackAcquisitionService(
+            db, new EmptyDeezer(),
+            new ArtistReleaseQueuer(db, new EmptyDeezer(), new ArtistTestKit.NoIdentities(), opts, NullLogger<ArtistReleaseQueuer>.Instance),
+            opts);
 
         var result = await CatalogEndpoints.Acquire(
-            graph.Release.Id, null, acquisition, new TestCurrentUserAccessor(TestCurrentUserAccessor.OwnerUser), default);
+            graph.Release.Id, null, acquisition, tracks, new TestCurrentUserAccessor(TestCurrentUserAccessor.OwnerUser), default);
 
         Assert.Equal(StatusCodes.Status409Conflict, Status(result));
         var body = Value<CatalogAcquireResultDto>(result);
@@ -144,14 +147,18 @@ public class CatalogEndpointsTests
         var graph = CatalogTestKit.SeedDiscogsOnlyRelease(db);
         var deezer = new MatchingDeezer(graph);
         var queuer = new SpyQueuer { Result = new ReleaseQueueResult(graph.Release.Title, 1, 3, 0, 0, 0, 0) };
-        var acquisition = new CatalogAcquisitionService(
-            db, deezer, queuer,
-            Microsoft.Extensions.Options.Options.Create(new MusicEnricherOptions { SourceDirectory = "/s", DestinationDirectory = "/d", ArtistRequestMaxTracks = 50 }));
+        var opts = Microsoft.Extensions.Options.Options.Create(new MusicEnricherOptions { SourceDirectory = "/s", DestinationDirectory = "/d", ArtistRequestMaxTracks = 50 });
+        var acquisition = new CatalogAcquisitionService(db, deezer, queuer, opts);
+        var tracks = new CatalogTrackAcquisitionService(
+            db, deezer,
+            new ArtistReleaseQueuer(db, deezer, new ArtistTestKit.NoIdentities(), opts, NullLogger<ArtistReleaseQueuer>.Instance),
+            opts);
 
         var result = await CatalogEndpoints.Acquire(
             graph.Release.Id,
             new CatalogEndpoints.CatalogAcquireRequest("55"),
             acquisition,
+            tracks,
             new TestCurrentUserAccessor(TestCurrentUserAccessor.OwnerUser),
             default);
 
@@ -166,12 +173,15 @@ public class CatalogEndpointsTests
     public async Task Acquire_Returns404_WhenMissing()
     {
         await using var db = CatalogTestKit.NewContext();
-        var acquisition = new CatalogAcquisitionService(
-            db, new EmptyDeezer(), new SpyQueuer(),
-            Microsoft.Extensions.Options.Options.Create(new MusicEnricherOptions { SourceDirectory = "/s", DestinationDirectory = "/d" }));
+        var opts = Microsoft.Extensions.Options.Options.Create(new MusicEnricherOptions { SourceDirectory = "/s", DestinationDirectory = "/d" });
+        var acquisition = new CatalogAcquisitionService(db, new EmptyDeezer(), new SpyQueuer(), opts);
+        var tracks = new CatalogTrackAcquisitionService(
+            db, new EmptyDeezer(),
+            new ArtistReleaseQueuer(db, new EmptyDeezer(), new ArtistTestKit.NoIdentities(), opts, NullLogger<ArtistReleaseQueuer>.Instance),
+            opts);
 
         var result = await CatalogEndpoints.Acquire(
-            404, null, acquisition, new TestCurrentUserAccessor(TestCurrentUserAccessor.OwnerUser), default);
+            404, null, acquisition, tracks, new TestCurrentUserAccessor(TestCurrentUserAccessor.OwnerUser), default);
 
         Assert.Equal(StatusCodes.Status404NotFound, Status(result));
     }

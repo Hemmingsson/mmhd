@@ -30,6 +30,8 @@ public static class AlbumsEndpoints
             .WithTags("Library")
             .WithLibraryChangeEtag();
 
+        app.MapGet("/api/albums/song/{id:int}/tag-preview", PreviewSongTags).RequireAdmin();
+
         app.MapGet("/api/albums/detail", GetAlbumDetail)
             .WithName("GetAlbumDetail")
             .WithSummary("Combined per-album payload: reconciled canonical tracklist (owned-annotated) plus the latest reconciliation grade, resolved in one request.")
@@ -101,10 +103,11 @@ public static class AlbumsEndpoints
         bool merge = true,
         string? artist = null,
         string? year = null,
-        bool unreleased = false)
+        bool unreleased = false,
+        bool ownerIdentities = false)
     {
         var scope = await scopeResolver.ResolveAsync(db, ct);
-        var ownRows = await OwnRowsAsync(db, scope, builtOnly, unreleased, ct);
+        var ownRows = await OwnRowsAsync(db, scope, builtOnly, unreleased, ownerIdentities, ct);
 
         var (sharedSongs, _) =
             await SharedSongProjection.BuildAsync(db, scope, scope.Slices[0].GrantorUserId, ct);
@@ -136,13 +139,60 @@ public static class AlbumsEndpoints
         return Results.Ok(new { Count = albums.Count, Albums = albums });
     }
 
+    internal static async Task<IResult> PreviewSongTags(int id, MusicHoarderDbContext db, CancellationToken ct,
+        IOptions<MusicEnricherOptions> options, IAlbumIdentityReconciler reconciler)
+    {
+        var song = await db.Songs.AsNoTracking().SingleOrDefaultAsync(s => s.Id == id && s.DeletedAtUtc == null, ct);
+        if (song is null) return Results.NotFound();
+
+        var links = OwnerAlbumRead.Query(db);
+        var members = new List<SongMetadata>();
+        if (options.Value.EnableAlbumIdentityReconciliation && song.EnrichmentStatus == EnrichmentStatus.Matched && !song.IsUnreleased)
+        {
+            members = await LibraryBuilderService.ElectionMembers(db.Songs.AsNoTracking())
+                .Where(s => s.OwnerUserId == song.OwnerUserId)
+                .Select(s => new SongMetadata {
+                    Id = s.Id, OwnerUserId = s.OwnerUserId, SourcePath = "", FileName = "", Extension = "",
+                    LastModifiedUtc = default, IndexedAtUtc = default, FileSizeBytes = 0, Album = s.Album, Artist = s.Artist,
+                    AlbumArtist = s.AlbumArtist, Year = s.Year, DiscNumber = s.DiscNumber, TrackNumber = s.TrackNumber,
+                    IsCompilation = s.IsCompilation, TotalDiscs = s.TotalDiscs, ReleaseTypePrimary = s.ReleaseTypePrimary,
+                    ReleaseTypes = s.ReleaseTypes, MusicBrainzReleaseId = s.MusicBrainzReleaseId,
+                    MusicBrainzReleaseGroupId = s.MusicBrainzReleaseGroupId, AlbumArtistMusicBrainzId = s.AlbumArtistMusicBrainzId
+                }).ToListAsync(ct);
+        }
+
+        WrittenTagSet Preview()
+        {
+            var key = AlbumGroupKey.For(song);
+            var group = key == null ? [] : members.Where(m => AlbumGroupKey.For(m) == key).ToList();
+            var identity = group.Count > 0
+                ? reconciler.Reconcile(group)
+                : global::MusicHoarder.Api.Library.AlbumIdentity.FromSong(song);
+            return WrittenTagSet.From(song, identity);
+        }
+
+        var legacy = Preview();
+        var ids = members.Select(m => m.Id).Append(song.Id).ToArray();
+        var linked = await links.Where(l => ids.Contains(l.SongId)).ToDictionaryAsync(l => l.SongId, ct);
+        foreach (var member in members.Append(song))
+        {
+            if (!linked.TryGetValue(member.Id, out var link)) continue;
+            member.Album = link.Title;
+            member.AlbumArtist = link.Artist;
+            member.MusicBrainzReleaseId = link.Release ?? member.MusicBrainzReleaseId;
+        }
+        var projected = Preview();
+        return Results.Ok(new { Legacy = legacy, Projected = projected,
+            Differences = WrittenTagSet.Diff(legacy, projected).Select(d => d.Field) });
+    }
+
     /// <summary>
     /// The caller's own rows, ordered exactly as <c>GET /songs</c> orders them. That is part of the
     /// contract, not a detail: the projection's "first non-null" fields and the card's elected title
     /// and artist all read whichever row arrives first.
     /// </summary>
     private static async Task<List<AlbumTrackRow>> OwnRowsAsync(
-        MusicHoarderDbContext db, ILibraryScope scope, bool builtOnly, bool unreleased, CancellationToken ct)
+        MusicHoarderDbContext db, ILibraryScope scope, bool builtOnly, bool unreleased, bool ownerIdentities, CancellationToken ct)
     {
         var self = scope.Slices[0];
         // Stamp: every Songs row of the caller.
@@ -150,10 +200,14 @@ public static class AlbumsEndpoints
         if (builtOnly)
             query = query.Where(s => s.LibraryBuildStatus == LibraryBuildStatus.Done && s.DestinationPath != null);
 
+        var links = OwnerAlbumRead.Query(db);
         var songs = await query
             .Select(s => new
             {
-                s.Id, s.FileName, s.DestinationPath, s.Album, s.AlbumArtist, s.Artist, s.Artists,
+                s.Id, s.FileName, s.DestinationPath,
+                Album = ownerIdentities ? links.Where(l => l.SongId == s.Id).Select(l => l.Title).FirstOrDefault() ?? s.Album : s.Album,
+                AlbumArtist = ownerIdentities ? links.Where(l => l.SongId == s.Id).Select(l => l.Artist).FirstOrDefault() ?? s.AlbumArtist : s.AlbumArtist,
+                s.Artist, s.Artists,
                 s.Title, s.TrackNumber, s.Year, s.DurationSeconds, s.FileSizeBytes,
                 s.Genre, s.Label, s.CatalogNumber, s.Upc, s.ReleaseDate, s.MusicBrainzReleaseId,
                 s.HasCoverArt, s.PlayCount, s.LikedAtUtc, s.AcquisitionIntent, s.LibraryBuildStatus,

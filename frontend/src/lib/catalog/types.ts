@@ -211,6 +211,15 @@ export type CatalogReleaseCardDto = {
 };
 
 export type CatalogReleaseDetailDto = {
+  classifications?: {
+    original: string;
+    source: string;
+    field: string;
+    kind: string;
+    canonical: string | null;
+    genreId: number | null;
+  }[];
+  personalTags?: string[] | null;
   id: number;
   discogsId: number;
   title: string;
@@ -340,6 +349,14 @@ export type CatalogAvailabilityDto = {
   purchaseLinks: CatalogPurchaseLinkDto[];
 };
 
+export type CatalogAcquireTrackOutcomeDto = {
+  sequence: number;
+  position: string | null;
+  title: string;
+  status: string;
+  reason?: string | null;
+};
+
 /** Status: "queued", "already-owned", "unavailable" (HTTP 409), "not-found" (404). */
 export type CatalogAcquireResultDto = {
   status: string;
@@ -347,6 +364,10 @@ export type CatalogAcquireResultDto = {
   providerEditionId: string | null;
   message: string | null;
   purchaseLinks: CatalogPurchaseLinkDto[];
+  alreadyOwned?: number;
+  alreadyQueued?: number;
+  capped?: number;
+  tracks?: CatalogAcquireTrackOutcomeDto[];
 };
 
 export type CatalogIdentityCandidateDto = {
