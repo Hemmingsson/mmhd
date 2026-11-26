@@ -23,3 +23,7 @@ export function catalogLabelHref(id: number): string {
 export function catalogReleaseHref(id: number): string {
   return `/catalog/releases/${id}`;
 }
+
+export function catalogMasterHref(id: number): string {
+  return `/catalog/masters/${id}`;
+}

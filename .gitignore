@@ -25,6 +25,7 @@ mono_crash.*
 [Rr]elease/
 [Rr]eleases/
 !frontend/src/routes/(app)/catalog/releases/
+!frontend/src/routes/(app)/catalog/discogs/releases/
 x64/
 x86/
 [Ww][Ii][Nn]32/

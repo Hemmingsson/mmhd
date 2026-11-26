@@ -231,6 +231,57 @@ public class CatalogEndpointsTests
         Assert.NotEmpty(Value<CatalogPage<CatalogReleaseCardDto>>(result).Items);
     }
 
+    [Fact]
+    public async Task ResolveDiscogsRelease_EnsuresAndReturnsCatalogId()
+    {
+        var fetcher = new FakeCatalogFetcher();
+        var release = new CatalogRelease
+        {
+            Id = 91,
+            DiscogsId = 2748670,
+            Title = "Selected Ambient Works",
+            TitleKey = CatalogKeys.TitleKey("Selected Ambient Works"),
+            ArtistDisplay = "Aphex Twin",
+            ArtistKey = CatalogKeys.NameKey("Aphex Twin"),
+            FetchState = CatalogFetchState.Fetched,
+            CreatedAtUtc = DateTime.UtcNow,
+        };
+        fetcher.Releases[release.DiscogsId] = release;
+
+        var result = await CatalogEndpoints.ResolveDiscogsRelease(release.DiscogsId, fetcher, default);
+
+        Assert.Equal(StatusCodes.Status200OK, Status(result));
+        var id = System.Text.Json.JsonSerializer.SerializeToElement(((IValueHttpResult)result).Value,
+            new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web))
+            .GetProperty("id").GetInt32();
+        Assert.Equal(release.Id, id);
+        Assert.Contains(release.DiscogsId, fetcher.EnsuredReleases);
+    }
+
+    [Fact]
+    public async Task ResolveDiscogsMaster_EnsuresAndReturnsCatalogId()
+    {
+        var fetcher = new FakeCatalogFetcher();
+        const long discogsId = 565;
+        fetcher.Masters[discogsId] = new CatalogMaster
+        {
+            Id = 44,
+            DiscogsId = discogsId,
+            Title = "Selected Ambient Works 85–92",
+            TitleKey = CatalogKeys.TitleKey("Selected Ambient Works 85–92"),
+            FetchState = CatalogFetchState.Fetched,
+            CreatedAtUtc = DateTime.UtcNow,
+        };
+
+        var result = await CatalogEndpoints.ResolveDiscogsMaster(discogsId, fetcher, default);
+
+        Assert.Equal(StatusCodes.Status200OK, Status(result));
+        var id = System.Text.Json.JsonSerializer.SerializeToElement(((IValueHttpResult)result).Value,
+            new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web))
+            .GetProperty("id").GetInt32();
+        Assert.Equal(44, id);
+    }
+
     private static int Status(IResult result) =>
         result is IStatusCodeHttpResult s ? s.StatusCode ?? 0 : 0;
 

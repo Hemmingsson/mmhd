@@ -33,6 +33,7 @@ public static class CatalogEndpoints
         group.MapGet("/discogs/artists/{id:long:min(1)}/releases", ListDiscogsArtistReleases);
         group.MapGet("/discogs/labels/{id:long:min(1)}/releases", ListDiscogsLabelReleases);
         group.MapPost("/discogs/releases/{id:long:min(1)}/resolve", ResolveDiscogsRelease);
+        group.MapPost("/discogs/masters/{id:long:min(1)}/resolve", ResolveDiscogsMaster);
         group.MapPost("/discogs/releases/queue", QueueDiscogsReleases);
         group.MapGet("/masters", ListMasters);
         group.MapGet("/masters/{id:int}", GetMaster);
@@ -171,6 +172,12 @@ public static class CatalogEndpoints
     {
         var release = await fetcher.EnsureReleaseAsync(id, ct: ct);
         return release == null ? Results.NotFound() : Results.Ok(new { release.Id });
+    }
+
+    internal static async Task<IResult> ResolveDiscogsMaster(long id, ICatalogFetcher fetcher, CancellationToken ct)
+    {
+        var master = await fetcher.EnsureMasterAsync(id, withVersions: false, ct: ct);
+        return master == null ? Results.NotFound() : Results.Ok(new { master.Id });
     }
 
     internal static async Task<IResult> QueueDiscogsReleases(long[] releaseIds, ICatalogFetcher fetcher,

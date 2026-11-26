@@ -35,6 +35,8 @@ async function proxy(
     pathSegments.endsWith('/lyrics/transcribe') ||
     pathSegments.endsWith('/lyrics/translate') ||
     (method === 'POST' && pathSegments === 'api/catalog/discogs/releases/queue') ||
+    (method === 'POST' &&
+      /^api\/catalog\/discogs\/(releases|masters)\/\d+\/resolve$/.test(pathSegments)) ||
     (method === 'GET' &&
       (/^api\/catalog\/(artists|labels|masters|releases)\/\d+$/.test(pathSegments) ||
         pathSegments === 'api/catalog/library-profile'));

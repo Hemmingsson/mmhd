@@ -374,6 +374,10 @@ export function resolveDiscogsRelease(id: number) {
   return requestJson<{ id: number }>(`${BASE}/discogs/releases/${id}/resolve`, { method: 'POST' });
 }
 
+export function resolveDiscogsMaster(id: number) {
+  return requestJson<{ id: number }>(`${BASE}/discogs/masters/${id}/resolve`, { method: 'POST' });
+}
+
 export function queueDiscogsReleases(ids: number[]): Promise<AcquireReleasesResult> {
   return requestJson(`${BASE}/discogs/releases/queue`, {
     method: 'POST',

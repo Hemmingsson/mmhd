@@ -9,6 +9,7 @@
 
   import CatalogReleaseCard from '#lib/catalog/components/CatalogReleaseCard.svelte';
   import { compareDiscogsEditions } from '#lib/catalog/discogs-edition-sort.ts';
+  import { discogsDiscographyItemHref } from '#lib/catalog/discogs-discography-href.ts';
   import type { CatalogDiscographyItemDto as LabelEdition } from '#lib/catalog/types.ts';
   import { Button } from '#lib/components/ui/button/index.ts';
   import { motionFly } from '#lib/motion.ts';
@@ -160,11 +161,7 @@
     >
       <CatalogReleaseCard
         item={row}
-        href={row.masterId
-          ? '/catalog/masters/' + row.masterId
-          : row.releaseId
-            ? '/catalog/releases/' + row.releaseId
-            : 'https://www.discogs.com/' + row.kind + '/' + row.discogsId}
+        href={discogsDiscographyItemHref(row)}
         class="min-w-0 flex-1"
       />
       <Button

@@ -1,5 +1,5 @@
-import { describe, expect, it } from 'vitest';
-import { catalogImageSrc, parseDiscogsRef } from './api.ts';
+import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
+import { catalogImageSrc, parseDiscogsRef, resolveDiscogsMaster, resolveDiscogsRelease } from './api.ts';
 import type { CatalogImageDto } from './types.ts';
 
 describe('parseDiscogsRef', () => {
@@ -35,6 +35,45 @@ describe('parseDiscogsRef', () => {
   it('returns null for junk', () => {
     expect(parseDiscogsRef('')).toBeNull();
     expect(parseDiscogsRef('not a ref')).toBeNull();
+  });
+});
+
+describe('resolveDiscogs open helpers', () => {
+  beforeEach(() => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        const method = init?.method ?? 'GET';
+        if (method === 'POST' && url.endsWith('/api/catalog/discogs/releases/42/resolve')) {
+          return new Response(JSON.stringify({ id: 7 }), { status: 200 });
+        }
+        if (method === 'POST' && url.endsWith('/api/catalog/discogs/masters/565/resolve')) {
+          return new Response(JSON.stringify({ id: 12 }), { status: 200 });
+        }
+        return new Response('', { status: 404 });
+      })
+    );
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('resolveDiscogsRelease posts to the catalog ensure endpoint', async () => {
+    await expect(resolveDiscogsRelease(42)).resolves.toEqual({ id: 7 });
+    expect(fetch).toHaveBeenCalledWith(
+      '/api/mh/api/catalog/discogs/releases/42/resolve',
+      expect.objectContaining({ method: 'POST' })
+    );
+  });
+
+  it('resolveDiscogsMaster posts to the catalog ensure endpoint', async () => {
+    await expect(resolveDiscogsMaster(565)).resolves.toEqual({ id: 12 });
+    expect(fetch).toHaveBeenCalledWith(
+      '/api/mh/api/catalog/discogs/masters/565/resolve',
+      expect.objectContaining({ method: 'POST' })
+    );
   });
 });
 
