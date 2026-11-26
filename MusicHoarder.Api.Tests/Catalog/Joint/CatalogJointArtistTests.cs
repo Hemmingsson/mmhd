@@ -433,7 +433,7 @@ public class CatalogJointArtistTests
         await using var db = ArtistTestKit.NewContext();
         var service = Service(db, DeezerWith(), SpotifyWith());
 
-        var viewer = new TestCurrentUserAccessor(TestCurrentUserAccessor.FriendUser);
+        var viewer = new TestCurrentUserAccessor(TestCurrentUserAccessor.OwnerUser);
         Assert.Equal(400, ((IStatusCodeHttpResult)await CatalogEndpoints.GetJointArtistSection("discogs", "x", null, service, viewer, default)).StatusCode);
         Assert.Equal(400, ((IStatusCodeHttpResult)await CatalogEndpoints.GetJointArtistSection("spotify", " ", null, service, viewer, default)).StatusCode);
         Assert.Equal(400, ((IStatusCodeHttpResult)await CatalogEndpoints.GetJointArtistSection("spotify", "Daft Punk", 0, service, viewer, default)).StatusCode);
@@ -441,16 +441,19 @@ public class CatalogJointArtistTests
     }
 
     [Fact]
-    public async Task JointArtistReadRequiresSignInButAllowsMembers()
+    public async Task JointArtistReadRequiresAdmin()
     {
         await using var db = ArtistTestKit.NewContext();
         var service = Service(db, DeezerWith(), SpotifyWith());
 
         Assert.Equal(401, ((IStatusCodeHttpResult)await CatalogEndpoints.GetJointArtistSection(
             "spotify", "Daft Punk", null, service, new TestCurrentUserAccessor(), default)).StatusCode);
+        Assert.Equal(403, ((IStatusCodeHttpResult)await CatalogEndpoints.GetJointArtistSection(
+            "spotify", "Daft Punk", null, service,
+            new TestCurrentUserAccessor(TestCurrentUserAccessor.FriendUser), default)).StatusCode);
         Assert.IsAssignableFrom<IValueHttpResult>(await CatalogEndpoints.GetJointArtistSection(
             "spotify", "Daft Punk", null, service,
-            new TestCurrentUserAccessor(TestCurrentUserAccessor.FriendUser), default));
+            new TestCurrentUserAccessor(TestCurrentUserAccessor.OwnerUser), default));
     }
 
     [Fact]

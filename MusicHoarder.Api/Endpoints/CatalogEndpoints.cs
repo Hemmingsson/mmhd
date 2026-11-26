@@ -39,6 +39,7 @@ public static class CatalogEndpoints
         group.MapPost("/discogs/artists/{id:long:min(1)}/resolve", ResolveDiscogsArtist);
         group.MapPost("/discogs/labels/{id:long:min(1)}/resolve", ResolveDiscogsLabel);
         group.MapPost("/discogs/releases/queue", QueueDiscogsReleases);
+        group.MapGet("/joint/artist", GetJointArtistSection);
         group.MapPost("/joint/spotify/queue", QueueSpotifyAlbum);
         group.MapGet("/masters", ListMasters);
         group.MapGet("/masters/{id:int}", GetMaster);
@@ -53,11 +54,6 @@ public static class CatalogEndpoints
         group.MapGet("/releases/{id:int}/availability", GetAvailability);
         group.MapPost("/releases/{id:int}/acquire", Acquire);
         group.MapGet("/images/{id:int}", GetImage);
-
-        // Joint provider sections are read-only discovery data used by Listen. Keep this one
-        // authenticated read outside the admin catalog group; every acquire/queue route remains admin-only.
-        app.MapGet("/api/catalog/joint/artist", GetJointArtistSection)
-            .WithTags("Catalog");
 
         return app;
     }
@@ -264,6 +260,7 @@ public static class CatalogEndpoints
         CatalogJointArtistService joint, ICurrentUserAccessor viewer, CancellationToken ct)
     {
         if (viewer.User is null) return Results.Unauthorized();
+        if (!viewer.User.IsAdmin) return Results.StatusCode(StatusCodes.Status403Forbidden);
         if (!JointSources.IsKnown(source) || string.IsNullOrWhiteSpace(name))
             return Results.BadRequest(new { message = "source (spotify|deezer) and name are required" });
         if (artistId is <= 0)

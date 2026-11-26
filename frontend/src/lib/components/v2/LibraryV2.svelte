@@ -1430,9 +1430,9 @@
         </div>
       {/if}
 
-      {#if isArtistView}
+      {#if showCatalog}
         <div class="flex flex-col gap-7 px-4 md:px-0">
-          <CatalogJointArtistSections artistName={artistName ?? ''} />
+          <CatalogJointArtistSections artistName={artistName ?? ''} canAcquire />
         </div>
       {/if}
 

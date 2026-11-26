@@ -21,7 +21,7 @@
     CatalogJointSectionDto,
     CatalogJointSource
   } from '#lib/catalog/types.ts';
-  import CatalogOwnedBadge from '#lib/catalog/components/CatalogOwnedBadge.svelte';
+  import CatalogJointReleaseRow from './CatalogJointReleaseRow.svelte';
   import { Button } from '#lib/components/ui/button/index.ts';
   import { Skeleton } from '#lib/components/ui/skeleton/index.ts';
 
@@ -30,8 +30,9 @@
     artistId?: number | null;
     /** The artist being viewed; the sources are matched to this name, not to a library row. */
     artistName: string;
+    canAcquire?: boolean;
   };
-  const { artistId, artistName }: Props = $props();
+  const { artistId, artistName, canAcquire = false }: Props = $props();
 
   /** A catalog lists hundreds of releases for a prolific artist; build the first rows, then the rest on request. */
   const INITIAL_ROWS = 24;
@@ -105,6 +106,7 @@
   }
 
   async function get(section: CatalogJointSectionDto, release: CatalogJointReleaseDto) {
+    if (!canAcquire) return;
     const key = releaseKey(section, release);
     const id = resolvedArtistId;
     const name = artistName;
@@ -191,41 +193,14 @@
           {#each shown as release (release.key)}
             {@const key = releaseKey(section, release)}
             {@const isQueued = Boolean(queued[key])}
-            <li class="flex items-center gap-3 rounded-xl p-2">
-              <div
-                class="bg-muted size-14 shrink-0 overflow-hidden rounded-md md:size-16"
-                aria-hidden="true"
-              >
-                {#if release.coverUrl}
-                  <img
-                    src={release.coverUrl}
-                    alt=""
-                    loading="lazy"
-                    class="size-full object-cover"
-                  />
-                {/if}
-              </div>
-              <div class="min-w-0 flex-1">
-                <p class="text-body truncate md:text-sm">{release.title}</p>
-                <p class="text-muted-foreground text-footnote truncate md:text-xs">
-                  {[release.year, release.kind].filter(Boolean).join(' · ')}
-                </p>
-                <CatalogOwnedBadge owned={release.owned} compact />
-              </div>
-              {#if !release.owned}
-                <Button
-                  variant="gray"
-                  class="shrink-0 rounded-full"
-                  disabled={busy[key] || isQueued || release.editionIds.length === 0}
-                  onclick={() => void get(section, release)}
-                  aria-label="{isQueued
-                    ? 'Queued'
-                    : 'Get'} {release.title} from {JOINT_SOURCE_LABEL[section.source]}"
-                >
-                  {isQueued ? 'Queued' : 'Get'}
-                </Button>
-              {/if}
-            </li>
+            <CatalogJointReleaseRow
+              {release}
+              source={section.source}
+              {canAcquire}
+              busy={busy[key]}
+              {isQueued}
+              onget={() => void get(section, release)}
+            />
           {/each}
         </ul>
         {#if section.releases.length > INITIAL_ROWS && !expanded[section.source]}
