@@ -1,6 +1,7 @@
 <script lang="ts">
+  import { getAbortSignal } from 'svelte';
   import CatalogImageGallery from '#lib/catalog/components/CatalogImageGallery.svelte';
-  import { SvelteMap } from 'svelte/reactivity';
+  import { SvelteMap, MediaQuery } from 'svelte/reactivity';
   import { page } from '$app/state';
   import { isAdmin } from '#lib/auth/capabilities.ts';
   import DiscogsEditions from '#lib/catalog/components/DiscogsEditions.svelte';
@@ -13,6 +14,10 @@
     type LibraryProfile
   } from '#lib/library/library-profile.ts';
   import { groupByLabel, recordLabels } from '#lib/library/labels.ts';
+  import { coverThumbUrl } from '#lib/api-client.ts';
+  import type { LabelPortraitRequest } from '#lib/library/label-portraits.ts';
+  import VirtualizedRows from '#lib/components/v2/VirtualizedRows.svelte';
+  import LabelTilePortrait from './LabelTilePortrait.svelte';
   type Group = ReturnType<typeof groupByLabel>[number];
   type Album = Group['albums'][number];
   let {
@@ -21,17 +26,33 @@
     loading,
     error,
     retry,
-    portraits
+    loadPortrait
   }: {
     groups: Group[];
     requested?: string;
     loading: boolean;
     error: string | null;
     retry: () => void;
-    portraits: Record<string, string>;
+    loadPortrait?: (name: string) => LabelPortraitRequest;
   } = $props();
   let search = $state('');
   const key = (s?: string | null) => (s ?? '').trim().toLowerCase();
+  const phoneList = new MediaQuery('(max-width: 600px)');
+  const tabletGrid = new MediaQuery('(min-width: 768px)');
+  const largeGrid = new MediaQuery('(min-width: 1024px)');
+  const wideGrid = new MediaQuery('(min-width: 1280px)');
+  const columns = $derived(
+    phoneList.current
+      ? 1
+      : wideGrid.current
+        ? 7
+        : largeGrid.current
+          ? 5
+          : tabletGrid.current
+            ? 4
+            : 2
+  );
+  const estimateTileSize = $derived(phoneList.current ? 62 : 220);
   const selected = $derived(groups.find((g) => key(g.name) === key(requested)));
   let sort = $state<'newest' | 'oldest' | 'title'>('newest');
   const releases = $derived(
@@ -48,7 +69,6 @@
     })
   );
   const visible = $derived(groups.filter((g) => key(g.name).includes(key(search))));
-  const artwork = (g: Group) => portraits[key(g.name)];
   const tracks = $derived.by(() => {
     const result = new SvelteMap<number, { song: Album['songs'][number]; album: Album }>();
     for (const album of selected?.albums ?? []) {
@@ -74,7 +94,9 @@
   let attempt = $state(0);
   const profile = $derived.by(() => {
     void attempt;
-    return requested && isAdmin(page.data.user) ? fetchLibraryProfile('label', requested) : null;
+    const name = requested;
+    if (!name || !isAdmin(page.data.user)) return null;
+    return fetchLibraryProfile('label', name, getAbortSignal());
   });
 </script>
 
@@ -119,9 +141,12 @@
   <span class={['art', { circle }]} aria-hidden="true">
     <span>{name?.trim().slice(0, 1) || '♪'}</span>
     {#if url}{#key url}<img
-          src={url}
+          src={coverThumbUrl(url, 96) ?? url}
           alt=""
+          width="44"
+          height="44"
           loading="lazy"
+          decoding="async"
           onerror={(e) => ((e.currentTarget as HTMLImageElement).hidden = true)}
         />{/key}{/if}
   </span>
@@ -148,40 +173,68 @@
           </select></label
         >
       </div>
-      {#each releases as album (album.key)}
-        <a class="item" href={'/library?album=' + encodeURIComponent(album.key)}>
-          {@render image(album.title, album.coverUrl, false)}
-          <span
-            ><strong>{album.title}</strong><small
-              >{[album.artist, album.year].filter(Boolean).join(' · ')}</small
-            ></span
-          >
-        </a>
-      {/each}
-      <h2>Tracks</h2>
-      {#each tracks as { song, album } (song.id)}
-        <a class="item" href={'/library?song=' + song.id}>
-          {@render image(song.title, album.coverUrl, false)}
-          <span
-            ><strong>{song.title}</strong><small
-              >{[song.artist, album.title].filter(Boolean).join(' · ')}</small
-            ></span
-          >
-        </a>
-      {:else}<p>No credited tracks.</p>{/each}
-      <h2>Artists</h2>
-      {#each artists as name (name)}
-        <div class="item">
-          <a href={'/library?artist=' + encodeURIComponent(name)} class="shrink-0">
-            {@render image(
-              name,
-              '/api/mh/api/artists/image?v=2&name=' + encodeURIComponent(name),
-              true
-            )}
+      <VirtualizedRows
+        items={releases}
+        columns={1}
+        estimateSize={64}
+        keyFor={(album) => album.key}
+        rowClass="block"
+      >
+        {#snippet children(album)}
+          <a class="item" href={'/library?album=' + encodeURIComponent(album.key)}>
+            {@render image(album.title, album.coverUrl, false)}
+            <span
+              ><strong>{album.title}</strong><small
+                >{[album.artist, album.year].filter(Boolean).join(' · ')}</small
+              ></span
+            >
           </a>
-          <strong><CatalogArtistNameLink {name} /></strong>
-        </div>
-      {:else}<p>No credited artists.</p>{/each}
+        {/snippet}
+      </VirtualizedRows>
+      <h2>Tracks</h2>
+      {#if tracks.length}
+        <VirtualizedRows
+          items={tracks}
+          columns={1}
+          estimateSize={64}
+          keyFor={(track) => String(track.song.id)}
+          rowClass="block"
+        >
+          {#snippet children({ song, album })}
+            <a class="item" href={'/library?song=' + song.id}>
+              {@render image(song.title, album.coverUrl, false)}
+              <span
+                ><strong>{song.title}</strong><small
+                  >{[song.artist, album.title].filter(Boolean).join(' · ')}</small
+                ></span
+              >
+            </a>
+          {/snippet}
+        </VirtualizedRows>
+      {:else}<p>No credited tracks.</p>{/if}
+      <h2>Artists</h2>
+      {#if artists.length}
+        <VirtualizedRows
+          items={artists}
+          columns={1}
+          estimateSize={64}
+          keyFor={(name) => name}
+          rowClass="block"
+        >
+          {#snippet children(name)}
+            <div class="item">
+              <a href={'/library?artist=' + encodeURIComponent(name)} class="shrink-0">
+                {@render image(
+                  name,
+                  '/api/mh/api/artists/image?v=2&name=' + encodeURIComponent(name),
+                  true
+                )}
+              </a>
+              <strong><CatalogArtistNameLink {name} /></strong>
+            </div>
+          {/snippet}
+        </VirtualizedRows>
+      {:else}<p>No credited artists.</p>{/if}
     {:else if loading}<p>Loading library…</p>{:else if error}<button onclick={retry}
         >Retry loading library</button
       >{:else}<p>No releases in your library have this label.</p>{/if}
@@ -203,16 +256,25 @@
       aria-label="Search labels"
       bind:value={search}
     />
-    <div class="tiles">
-      {#each visible as group (group.name)}
+    <VirtualizedRows
+      items={visible}
+      {columns}
+      estimateSize={estimateTileSize}
+      gap={phoneList.current ? 0 : 20}
+      keyFor={(group) => group.name}
+      class="tiles"
+      rowClass="grid grid-cols-1 gap-x-5 pb-0 min-[601px]:grid-cols-2 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-7"
+    >
+      {#snippet children(group)}
         <a class="tile" href={'/labels?name=' + encodeURIComponent(group.name)}>
-          {@render image(group.name, artwork(group), true)}
+          <LabelTilePortrait name={group.name} {loadPortrait} />
           <strong>{group.name}</strong><small
             >{group.albums.length} {group.albums.length === 1 ? 'album' : 'albums'}</small
           >
         </a>
-      {:else}<p>No matching labels.</p>{/each}
-    </div>
+      {/snippet}
+    </VirtualizedRows>
+    {#if visible.length === 0}<p>No matching labels.</p>{/if}
   {/if}
 </section>
 
@@ -317,10 +379,7 @@
     border-radius: 0.5rem;
     padding: 0.6rem 0.8rem;
   }
-  .tiles {
-    display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(8rem, 1fr));
-    gap: 1.25rem;
+  :global(.tiles) {
     margin-top: 1.25rem;
   }
   .tile {
@@ -333,10 +392,8 @@
     margin-bottom: 0.5rem;
   }
   @media (max-width: 600px) {
-    .tiles {
-      display: flex;
-      flex-direction: column;
-      gap: 0;
+    :global(.tiles) {
+      margin-top: 0.75rem;
     }
     .tile {
       display: grid;

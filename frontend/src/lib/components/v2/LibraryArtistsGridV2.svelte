@@ -5,8 +5,10 @@
   import Cover from '#lib/components/file-browser/Cover.svelte';
   import { Skeleton } from '#lib/components/ui/skeleton/index.ts';
   import { IsMobile } from '#lib/hooks/is-mobile.svelte.ts';
+  import { MediaQuery } from 'svelte/reactivity';
   import { cn } from '#lib/utils.ts';
   import { getArtistImageUrl, type GroupSummary } from '#lib/api-client.ts';
+  import VirtualizedRows from './VirtualizedRows.svelte';
 
   // Two presentations of one list. A phone gets the iOS indexed list (Contacts, Music's Artists):
   // round portraits, sticky letter headers, and a vertical A–Z index down the trailing edge that
@@ -52,6 +54,9 @@
 
   const isMobile = new IsMobile();
   const compact = $derived(isMobile.current);
+  const wideGrid = new MediaQuery('(min-width: 1280px)');
+  const largeGrid = new MediaQuery('(min-width: 1024px)');
+  const desktopColumns = $derived(wideGrid.current ? 7 : largeGrid.current ? 6 : 5);
 
   const ALL_LETTERS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'.split('');
   /** The phone index: A–Z, then "#" for names that start with anything else (iOS puts it last). */
@@ -62,11 +67,9 @@
     return /[A-Z]/.test(c) ? c : '#';
   }
 
-  const presentLetters = $derived.by(() => {
-    const set = new Set<string>();
-    for (const g of groups) set.add(firstLetter(g.label));
-    return set;
-  });
+  const presentLetters = $derived.by(() => [
+    ...new Set(groups.map((group) => firstLetter(group.label)))
+  ]);
 
   // ── desktop: letter filter ─────────────────────────────────────────────────
   let letter = $state<'all' | string>('all');
@@ -75,25 +78,66 @@
     return groups.filter((g) => firstLetter(g.label) === letter);
   });
 
-  // ── phone: sections + index ────────────────────────────────────────────────
-  const sections = $derived(
-    INDEX.map((l) => ({
-      letter: l,
-      groups: groups.filter((g) => firstLetter(g.label) === l)
-    })).filter((s) => s.groups.length > 0)
-  );
+  // ── phone: virtual rows + index ────────────────────────────────────────────
   const showIndex = $derived(compact && groups.length >= PHONE_INDEX_THRESHOLD);
 
-  const sectionEls: Record<string, HTMLElement | undefined> = {};
+  let mobileRowsHost = $state<HTMLElement | null>(null);
+  let currentIndex = $state(0);
+  const mobileLetter = $derived(
+    firstLetter(groups[Math.min(currentIndex, Math.max(0, groups.length - 1))]?.label ?? 'A')
+  );
   const indexButtons: Record<string, HTMLButtonElement | undefined> = {};
   let lastJump: string | null = null;
 
+  function scrollViewport() {
+    return mobileRowsHost?.closest<HTMLElement>('[data-scroll-area-viewport]') ?? null;
+  }
+
+  function registerMobileRows(host: HTMLElement) {
+    mobileRowsHost = host;
+    const viewport = host.closest<HTMLElement>('[data-scroll-area-viewport]');
+    if (!viewport) return () => (mobileRowsHost = null);
+    const onScroll = () => {
+      const rows = host.querySelector<HTMLElement>('[data-virtual-count]');
+      if (!rows || groups.length === 0) return;
+      const offset =
+        rows.getBoundingClientRect().top -
+        viewport.getBoundingClientRect().top +
+        viewport.scrollTop;
+      const stickyHeight =
+        host.querySelector<HTMLElement>('#artists-current-letter')?.getBoundingClientRect()
+          .height ?? 0;
+      currentIndex = Math.max(
+        0,
+        Math.min(groups.length - 1, Math.floor((viewport.scrollTop - offset + stickyHeight) / 56))
+      );
+    };
+    viewport.addEventListener('scroll', onScroll, { passive: true });
+    return () => {
+      viewport.removeEventListener('scroll', onScroll);
+      if (mobileRowsHost === host) mobileRowsHost = null;
+    };
+  }
+
+  function registerIndexButton(button: HTMLButtonElement) {
+    const letter = button.dataset.letter;
+    if (letter) indexButtons[letter] = button;
+    return () => {
+      if (letter) delete indexButtons[letter];
+    };
+  }
+
   function jump(l: string) {
-    if (!presentLetters.has(l)) return;
+    if (!presentLetters.includes(l)) return;
     lastJump = l;
-    // The section (not its sticky header, whose box moves while it is stuck) carries a
-    // scroll-margin of the nav bar's height, so the letter lands just under the bar.
-    sectionEls[l]?.scrollIntoView({ block: 'start' });
+    const index = groups.findIndex((group) => firstLetter(group.label) === l);
+    const viewport = scrollViewport();
+    const rows = mobileRowsHost?.querySelector<HTMLElement>('[data-virtual-count]');
+    if (!viewport || !rows || index < 0) return;
+    const offset =
+      rows.getBoundingClientRect().top - viewport.getBoundingClientRect().top + viewport.scrollTop;
+    viewport.scrollTo({ top: Math.max(0, offset + index * 56 - 28), behavior: 'auto' });
+    currentIndex = index;
   }
 
   // Scrubbing: drag a finger down the index and the list follows, the way the iOS index does. The
@@ -149,57 +193,53 @@
     {@render emptyList()}
   {:else}
     <div class={cn(showIndex && 'pr-7')}>
-      {#each sections as section (section.letter)}
-        <section
-          bind:this={() => sectionEls[section.letter], (el) => (sectionEls[section.letter] = el)}
-          aria-labelledby="artists-letter-{section.letter}"
-          class="scroll-mt-[var(--mh-navbar-h,0px)]"
+      <div {@attach registerMobileRows}>
+        <h2
+          id="artists-current-letter"
+          class="text-subheadline text-muted-foreground bg-background sticky top-[var(--mh-navbar-h,0px)] z-[5] px-4 py-1 font-semibold"
         >
-          <!-- Sticks under the nav bar while its letter's artists scroll past. -->
-          <h2
-            id="artists-letter-{section.letter}"
-            class="text-subheadline text-muted-foreground bg-background sticky top-[var(--mh-navbar-h,0px)] z-[5] px-4 py-1 font-semibold"
-          >
-            {section.letter}
-          </h2>
-          <ul>
-            {#each section.groups as group, gi (group.key)}
-              <!-- Every row is rendered (there is no virtual window here), so rows off screen skip
-                   layout and paint: with "Show featured artists" a large library lists thousands. -->
-              <li class="[contain-intrinsic-size:auto_56px] [content-visibility:auto]">
-                <a
-                  href={hrefFor(group)}
-                  class={cn(
-                    'focus-visible:ring-ring active:bg-accent relative flex min-h-14 items-center gap-3 px-4 py-1.5 transition-colors duration-100 focus-visible:ring-2 focus-visible:outline-hidden focus-visible:ring-inset',
-                    // Inset hairline from the name (16 + 44 portrait + 12), none after a section's last.
-                    gi < section.groups.length - 1 &&
-                      "after:bg-separator after:absolute after:right-0 after:bottom-0 after:left-[72px] after:h-(--hairline) after:content-['']"
-                  )}
-                >
-                  <Cover
-                    artist={group.coverArtist}
-                    title={group.coverTitle}
-                    coverUrl={portrait(group.label) ?? group.coverUrl}
-                    fallbackUrl={group.coverUrl}
-                    size={44}
-                    corner={22}
-                    caption={false}
-                    dprCap={3}
-                    class="shrink-0"
-                  />
-                  <span class="flex min-w-0 flex-1 flex-col">
-                    <span class="text-body truncate">{group.label}</span>
-                    <span class="text-subheadline text-muted-foreground truncate tabular-nums">
-                      {group.albumCount} album{group.albumCount === 1 ? '' : 's'} · {group.trackCount}
-                      track{group.trackCount === 1 ? '' : 's'}
-                    </span>
-                  </span>
-                </a>
-              </li>
-            {/each}
-          </ul>
-        </section>
-      {/each}
+          {mobileLetter}
+        </h2>
+        <VirtualizedRows
+          items={groups}
+          columns={1}
+          estimateSize={56}
+          keyFor={(group) => group.key}
+          class="relative"
+          rowClass="block"
+        >
+          {#snippet children(group, index)}
+            <a
+              href={hrefFor(group)}
+              aria-label="Browse {group.label}"
+              class={cn(
+                'focus-visible:ring-ring active:bg-accent relative flex h-14 items-center gap-3 px-4 py-1.5 transition-colors duration-100 focus-visible:ring-2 focus-visible:outline-hidden focus-visible:ring-inset',
+                index < groups.length - 1 &&
+                  "after:bg-separator after:absolute after:right-0 after:bottom-0 after:left-[72px] after:h-(--hairline) after:content-['']"
+              )}
+            >
+              <Cover
+                artist={group.coverArtist}
+                title={group.coverTitle}
+                coverUrl={portrait(group.label) ?? group.coverUrl}
+                fallbackUrl={group.coverUrl}
+                size={44}
+                corner={22}
+                caption={false}
+                dprCap={3}
+                class="shrink-0"
+              />
+              <span class="flex min-w-0 flex-1 flex-col">
+                <span class="text-body truncate">{group.label}</span>
+                <span class="text-subheadline text-muted-foreground truncate tabular-nums">
+                  {group.albumCount} album{group.albumCount === 1 ? '' : 's'} · {group.trackCount}
+                  track{group.trackCount === 1 ? '' : 's'}
+                </span>
+              </span>
+            </a>
+          {/snippet}
+        </VirtualizedRows>
+      </div>
     </div>
 
     {#if showIndex && !indexSuppressed}
@@ -214,9 +254,10 @@
         onpointercancel={onIndexUp}
       >
         {#each INDEX as l (l)}
-          {@const present = presentLetters.has(l)}
+          {@const present = presentLetters.includes(l)}
           <button
-            bind:this={() => indexButtons[l], (el) => (indexButtons[l] = el)}
+            data-letter={l}
+            {@attach registerIndexButton}
             type="button"
             tabindex={present ? 0 : -1}
             aria-disabled={!present || undefined}
@@ -254,7 +295,7 @@
       All
     </button>
     {#each ALL_LETTERS as L (L)}
-      {@const present = presentLetters.has(L)}
+      {@const present = presentLetters.includes(L)}
       <button
         type="button"
         disabled={!present}
@@ -296,11 +337,18 @@
       action={{ label: 'Show all letters', onclick: () => (letter = 'all') }}
     />
   {:else}
-    <div class="grid grid-cols-4 gap-x-4 gap-y-6 md:grid-cols-5 lg:grid-cols-6 xl:grid-cols-7">
-      {#each filtered as group (group.key)}
+    <VirtualizedRows
+      items={filtered}
+      columns={desktopColumns}
+      estimateSize={220}
+      gap={24}
+      keyFor={(group) => group.key}
+      rowClass="grid grid-cols-5 gap-x-4 pb-6 lg:grid-cols-6 xl:grid-cols-7"
+    >
+      {#snippet children(group)}
         <a
           href={hrefFor(group)}
-          class="group focus-visible:ring-ring flex flex-col items-center gap-2 rounded-lg p-1 transition-transform [contain-intrinsic-size:auto_11rem] [content-visibility:auto] hover:-translate-y-0.5 focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:outline-hidden"
+          class="group focus-visible:ring-ring flex flex-col items-center gap-2 rounded-lg p-1 transition-transform hover:-translate-y-0.5 focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:outline-hidden"
           aria-label={`Browse ${group.label}`}
         >
           <Cover
@@ -326,7 +374,7 @@
             </p>
           </div>
         </a>
-      {/each}
-    </div>
+      {/snippet}
+    </VirtualizedRows>
   {/if}
 {/if}

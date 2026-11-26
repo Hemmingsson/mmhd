@@ -1,5 +1,4 @@
 <script lang="ts">
-  import { untrack } from 'svelte';
   import { Check, CircleCheck, Clock, Download, LoaderCircle, RotateCw } from '@lucide/svelte';
   import * as AlertDialog from '#lib/components/ui/alert-dialog/index.ts';
   import { Button } from '#lib/components/ui/button/index.ts';
@@ -7,6 +6,8 @@
   import { Spinner } from '#lib/components/ui/spinner/index.ts';
   import Cover from '#lib/components/file-browser/Cover.svelte';
   import FilterChip from '#lib/components/v2/FilterChip.svelte';
+  import VirtualizedRows from '#lib/components/v2/VirtualizedRows.svelte';
+  import VirtualizedHorizontal from '#lib/components/v2/VirtualizedHorizontal.svelte';
   import type { ArtistRelease } from '#lib/api-client.ts';
   import {
     acquirableReleases,
@@ -23,6 +24,7 @@
   } from '#lib/artist-discography.ts';
   import type { ArtistPageState } from '#lib/stores/artist-page.svelte.ts';
   import { cn } from '#lib/utils.ts';
+  import { MediaQuery } from 'svelte/reactivity';
 
   type Props = {
     state: ArtistPageState;
@@ -39,16 +41,17 @@
   let filter = $state<DiscographyFilter>('all');
   let missingOnly = $state(false);
   // A filter that the next artist has nothing for falls back to All rather than an empty shelf.
-  $effect(() => {
-    if (!filters.includes(untrack(() => filter))) filter = 'all';
-  });
-
-  const shown = $derived(filterReleases(releases, filter, missingOnly));
+  const activeFilter = $derived(filters.includes(filter) ? filter : 'all');
+  const shown = $derived(filterReleases(releases, activeFilter, missingOnly));
   // Two rows' worth of a desktop grid, or a first stretch of a phone shelf, then "Show all": a
   // prolific artist has hundreds of releases, and every card is a cover and a button to mount.
   const GRID_PREVIEW = 12;
   let showAll = $state(false);
   const gridShown = $derived(showAll ? shown : shown.slice(0, GRID_PREVIEW));
+  const mdGrid = new MediaQuery('(min-width: 768px)');
+  const lgGrid = new MediaQuery('(min-width: 1024px)');
+  const xlGrid = new MediaQuery('(min-width: 1280px)');
+  const gridColumns = $derived(xlGrid.current ? 5 : lgGrid.current ? 4 : mdGrid.current ? 3 : 2);
   const toGet = $derived(acquirableReleases(shown));
   const canDownload = $derived(Boolean(data?.downloadsEnabled));
   const missingTracksHint = $derived(
@@ -59,7 +62,9 @@
   );
 
   let confirmAll = $state(false);
-  const filterLabel = $derived(DISCOGRAPHY_FILTERS.find((f) => f.id === filter)?.label ?? 'All');
+  const filterLabel = $derived(
+    DISCOGRAPHY_FILTERS.find((f) => f.id === activeFilter)?.label ?? 'All'
+  );
 </script>
 
 <section aria-labelledby="artist-discography-heading" class="flex flex-col gap-2">
@@ -172,7 +177,9 @@
       data-scroll-x=""
     >
       {#each DISCOGRAPHY_FILTERS.filter((f) => filters.includes(f.id)) as f (f.id)}
-        <FilterChip pressed={filter === f.id} onclick={() => (filter = f.id)}>{f.label}</FilterChip>
+        <FilterChip pressed={activeFilter === f.id} onclick={() => (filter = f.id)}
+          >{f.label}</FilterChip
+        >
       {/each}
       <FilterChip pressed={missingOnly} onclick={() => (missingOnly = !missingOnly)}
         >Missing only</FilterChip
@@ -189,29 +196,39 @@
         data-scroll-x=""
         class="[&>[data-slot=scroll-area-viewport]]:snap-x [&>[data-slot=scroll-area-viewport]]:scroll-px-4"
       >
-        <ul class="flex gap-3 px-4 pt-1 pb-3">
-          {#each gridShown as release (release.key)}
-            <li class="w-[148px] shrink-0 snap-start">{@render card(release)}</li>
-          {/each}
-          {#if shown.length > gridShown.length}
-            <li class="flex w-[148px] shrink-0 snap-start">
-              <button
-                type="button"
-                class="bg-secondary hover:bg-secondary-hover text-subheadline aspect-square w-full rounded-md font-semibold"
-                onclick={() => (showAll = true)}
-              >
-                Show all {shown.length}
-              </button>
-            </li>
-          {/if}
-        </ul>
+        <div class="px-4 pt-1 pb-3">
+          <VirtualizedHorizontal
+            items={gridShown}
+            estimateSize={148}
+            gap={12}
+            keyFor={(release) => release.key}
+          >
+            {#snippet children(release)}
+              <div class="w-[148px] snap-start">{@render card(release)}</div>
+            {/snippet}
+          </VirtualizedHorizontal>
+        </div>
       </ScrollArea>
+      {#if shown.length > GRID_PREVIEW}
+        <button
+          type="button"
+          class="text-muted-foreground hover:text-foreground self-start px-4 text-sm font-semibold md:px-0"
+          onclick={() => (showAll = !showAll)}
+        >
+          {showAll ? 'Show less' : `Show all ${shown.length}`}
+        </button>
+      {/if}
     {:else}
-      <ul class="grid grid-cols-[repeat(auto-fill,minmax(156px,1fr))] gap-x-4 gap-y-5 pt-1">
-        {#each gridShown as release (release.key)}
-          <li>{@render card(release)}</li>
-        {/each}
-      </ul>
+      <VirtualizedRows
+        items={gridShown}
+        columns={gridColumns}
+        estimateSize={260}
+        gap={20}
+        keyFor={(release) => release.key}
+        rowClass="grid grid-cols-2 gap-x-4 pb-5 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5"
+      >
+        {#snippet children(release)}{@render card(release)}{/snippet}
+      </VirtualizedRows>
       {#if shown.length > GRID_PREVIEW}
         <button
           type="button"
@@ -322,11 +339,11 @@
     <AlertDialog.Header>
       <AlertDialog.Title>
         Get {toGet.length}
-        {filter === 'all' ? 'releases' : filterLabel.toLowerCase()} by {data?.catalog.name ??
+        {activeFilter === 'all' ? 'releases' : filterLabel.toLowerCase()} by {data?.catalog.name ??
           page.artist}?
       </AlertDialog.Title>
       <AlertDialog.Description>
-        The missing tracks of every {filter === 'all'
+        The missing tracks of every {activeFilter === 'all'
           ? 'release'
           : filterLabel.toLowerCase().replace(/s$/, '')}
         shown are added to the wishlist and downloaded{missingTracksHint > 0

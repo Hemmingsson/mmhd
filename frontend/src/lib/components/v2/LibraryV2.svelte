@@ -39,6 +39,7 @@
   import TrackRowText from '#lib/components/v2/TrackRowText.svelte';
   import ArtistCatalogV2 from '#lib/components/v2/ArtistCatalogV2.svelte';
   import CatalogJointArtistSections from '#lib/catalog/components/CatalogJointArtistSections.svelte';
+  import { getAbortSignal } from 'svelte';
   import { fetchLibraryProfile } from '#lib/library/library-profile.ts';
   import LibraryProfileV2 from './LibraryProfileV2.svelte';
   import ArtistActionsV2 from '#lib/components/v2/ArtistActionsV2.svelte';
@@ -662,18 +663,11 @@
   });
 
   // Discogs curation and acquisition remain administration-only.
-  async function loadArtistProfile(name: string) {
-    try {
-      return await fetchLibraryProfile('artist', name);
-    } catch {
-      return null;
-    }
-  }
-  const artistProfile = $derived.by(() =>
-    isArtistView && artistName && isAdmin(page.data.user)
-      ? loadArtistProfile(artistName)
-      : Promise.resolve(null)
-  );
+  const artistProfile = $derived.by(() => {
+    const name = artistName;
+    if (!isArtistView || !name || !isAdmin(page.data.user)) return Promise.resolve(null);
+    return fetchLibraryProfile('artist', name, getAbortSignal()).catch(() => null);
+  });
   const showCatalog = $derived(isArtistView && isAdmin(page.data.user));
   const artistPage = new ArtistPageState();
   $effect(() => {

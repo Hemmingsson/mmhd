@@ -3,6 +3,7 @@
   import { flip, type AnimationConfig } from 'svelte/animate';
   import type { TransitionConfig } from 'svelte/transition';
   import { MediaQuery } from 'svelte/reactivity';
+  import VirtualizedRows from './VirtualizedRows.svelte';
   import { goto } from '$app/navigation';
   import { Disc3, Mic2, Play, Shuffle } from '@lucide/svelte';
   import { EmptyState } from '#lib/components/ui/empty-state/index.ts';
@@ -15,7 +16,6 @@
   import { toPlayerSong, type AlbumStatusInfo, type AlbumSummary } from '#lib/api-client.ts';
   import { playerStore } from '#lib/stores/player.svelte.ts';
   import { cn } from '#lib/utils.ts';
-  import { carryBuiltTiles, watchNearViewport } from '#lib/viewport-fill.ts';
 
   // Safe to server-render: everything interactive is opt-in and browser-only — the menu is off
   // unless asked for, and the long-press action and the menu's DOM only exist in the browser.
@@ -53,9 +53,16 @@
     empty
   }: Props = $props();
 
-  // Two columns on a phone (the Apple Music grid), three to six from md as the window widens.
+  // Two columns on a phone, then four to six as the library pane widens.
   const GRID_CLASS =
     'grid grid-cols-2 gap-x-4 gap-y-5 md:grid-cols-4 md:gap-x-5 md:gap-y-6 lg:grid-cols-5 xl:grid-cols-6';
+  const mediumGrid = new MediaQuery('(min-width: 768px)');
+  const largeGrid = new MediaQuery('(min-width: 1024px)');
+  const wideGrid = new MediaQuery('(min-width: 1280px)');
+  const gridColumns = $derived(
+    wideGrid.current ? 6 : largeGrid.current ? 5 : mediumGrid.current ? 4 : 2
+  );
+  const gridGap = $derived(mediumGrid.current ? 24 : 20);
 
   /**
    * Corner mark for an album whose link status needs attention, or null for none. Only the
@@ -137,55 +144,7 @@
     openMenu(album, { x: e.clientX, y: e.clientY }, tile);
   }
 
-  // A library's grid is hundreds or thousands of tiles, and building every cover, badge, button
-  // and gesture handler in one task — or eagerly in idle slices — held the main thread for seconds
-  // on big grids and big artist pages. Every album gets its link at once, so the grid has its full
-  // height and scroll position from the first frame; the heavy inside (Cover, images, long-press,
-  // hover Play) is built for the first screenful and then only as each tile comes within two
-  // screens of the viewport or takes focus (`#lib/viewport-fill.ts`).
-  //
-  // With a mouse or trackpad at md and wider, find-in-page needs the album titles in the DOM, so
-  // unbuilt tiles there still carry their lightweight title/artist text (zero Cover/img/listeners)
-  // while waiting for the viewport to build their artwork.
-  const FIRST_FILL = 36;
-  const searchablePlaceholders = new MediaQuery('(min-width: 768px) and (pointer: fine)');
-
-  // The albums whose tile has been built: the first screenful, and each one that came within two
-  // screens of the viewport or took focus (see `#lib/viewport-fill.ts`). By key, and never taken
-  // back while the album stays in the list, so a re-sort moves built tiles instead of tearing them
-  // down. `$state.raw`, replaced per batch: one set read by every tile is cheaper than a signal
-  // per album.
-  //
-  // It starts as what the first frame builds by position, so on a fresh grid the effect below finds
-  // nothing to add: a write there, right after mount, would make every one of the hundreds of
-  // tiles just created check again whether it is built (tens of milliseconds on a phone).
-  let gridEl = $state<HTMLElement | null>(null);
-  let builtKeys = $state.raw<ReadonlySet<string>>(
-    carryBuiltTiles(
-      new Set(),
-      untrack(() => albums),
-      FIRST_FILL
-    )
-  );
-  $effect(() => {
-    const grid = gridEl;
-    const list = albums;
-    // A shelf is a dozen tiles, all built.
-    if (layout === 'shelf') return;
-    // Before the grid check: a list that emptied has no grid, and must still be forgotten.
-    untrack(() => (builtKeys = carryBuiltTiles(builtKeys, list, FIRST_FILL)));
-    if (!grid) return;
-    // A new watcher per list: a changed list can hold links that did not exist a moment ago.
-    const watcher = watchNearViewport(grid, {
-      attribute: 'data-album-key',
-      onnear: (keys) =>
-        untrack(() => {
-          const fresh = keys.filter((key) => !builtKeys.has(key));
-          if (fresh.length > 0) builtKeys = new Set([...builtKeys, ...fresh]);
-        })
-    });
-    return () => watcher.destroy();
-  });
+  // Grid cards and cover requests stay inside a bounded TanStack window.
 
   const SHELF_FLIP_MS = 280;
 
@@ -273,14 +232,10 @@
     aria-label={`Open album ${album.title} by ${album.artist}`}
   >
     {#if !filled}
-      <!-- Not built yet (see `builtKeys`): the link is already a working tile of the right size. -->
+      <!-- Keep the link useful while a cover is unavailable. -->
       <div class="flex flex-col gap-2">
         <div class="bg-muted aspect-square w-full rounded-lg" aria-hidden="true"></div>
-        {#if searchablePlaceholders.current}
-          {@render tileMeta(album)}
-        {:else}
-          <div class="h-9" aria-hidden="true"></div>
-        {/if}
+        {@render tileMeta(album)}
       </div>
     {:else}
       <!-- The hold (and its 97% press feedback) lives on this inner box, not on the link: on a shelf
@@ -372,11 +327,18 @@
     </div>
   </ScrollArea>
 {:else}
-  <div class={GRID_CLASS} bind:this={gridEl}>
-    {#each albums as album, i (album.key)}
-      {@render tile(album, false, i < FIRST_FILL || builtKeys.has(album.key), i >= FIRST_FILL)}
-    {/each}
-  </div>
+  <VirtualizedRows
+    items={albums}
+    columns={gridColumns}
+    estimateSize={240}
+    gap={gridGap}
+    keyFor={(album) => album.key}
+    rowClass="grid grid-cols-2 gap-x-4 md:grid-cols-4 md:gap-x-5 lg:grid-cols-5 xl:grid-cols-6"
+  >
+    {#snippet children(album)}
+      {@render tile(album, false, true, false)}
+    {/snippet}
+  </VirtualizedRows>
 {/if}
 
 {#if menu}

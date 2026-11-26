@@ -25,9 +25,13 @@ export interface LibraryProfile {
   discogsUrl: string | null;
 }
 
-export async function fetchLibraryProfile(kind: 'artist' | 'label', name: string) {
+export async function fetchLibraryProfile(
+  kind: 'artist' | 'label',
+  name: string,
+  signal?: AbortSignal
+) {
   const query = new URLSearchParams({ kind, name });
-  const result = await fetch(`${API_PREFIX}/api/catalog/library-profile?${query}`);
+  const result = await fetch(`${API_PREFIX}/api/catalog/library-profile?${query}`, { signal });
   if (!result.ok) throw new Error('Profile lookup failed');
   if (result.status === 204) return null;
   return (await result.json()) as LibraryProfile;
