@@ -6,6 +6,7 @@
   "engines": {
     "node": "^20.19.0 || ^22.13.0 || >=24"
   },
+  "//test-runner": "Use `bun run test` (Vitest). Plain `bun test` loads oxlint RuleTester and fails under Bun — see vitest.config.ts.",
   "scripts": {
     "dev": "vite dev",
     "build": "vite build",
