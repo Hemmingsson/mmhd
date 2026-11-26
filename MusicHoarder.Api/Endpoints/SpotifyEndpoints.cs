@@ -125,15 +125,17 @@ public static class SpotifyEndpoints
             .RequireAdmin();
 
         group.MapGet("/status", async (ISpotifyOAuthService spotifyOAuth, ICurrentUserAccessor currentUser,
-                SpotifyRequestCoordinator coordinator, SpotifyCollectionReadService collectionReads, CancellationToken ct) =>
+                SpotifyRequestCoordinator coordinator, SpotifyCollectionReadService collectionReads,
+                IOwnerLookupService ownerLookup, ISpotifyApiService spotifyApi, CancellationToken ct) =>
             {
                 // Spotify state is the OWNER's (services resolve WellKnownUsers.OwnerId regardless of
                 // caller), so report a clean "not connected" to non-owners rather than leaking it.
-                var isAdmin = currentUser.User?.IsAdmin == true;
-                var status = isAdmin ? await spotifyOAuth.GetStatusAsync(ct) : null;
+                var isOwner = currentUser.User is { IsAdmin: true } caller && caller.Id == ownerLookup.OwnerUserId;
+                var status = isOwner ? await spotifyOAuth.GetStatusAsync(ct) : null;
+                var accountRevision = isOwner ? await spotifyApi.GetAccountRevisionAsync(ct) : null;
                 var coordinatorHealth = coordinator.Snapshot;
                 var collectionHealth = currentUser.User is { } user
-                    ? collectionReads.GetHealth(user.Id)
+                    ? collectionReads.GetHealth(user.Id, accountRevision)
                     : new SpotifyCollectionReadHealth(0, null);
                 var reason = coordinatorHealth.Reason switch
                 {

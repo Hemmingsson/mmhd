@@ -19,17 +19,20 @@ namespace MusicHoarder.Api.Tests.Spotify;
 /// </summary>
 public class SpotifyCallbackAuthorizationTests
 {
-    [Fact]
-    public async Task Status_includes_safe_local_health_for_non_admin_without_calling_upstream_or_oauth()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Status_hides_owner_oauth_from_other_users_including_admins(bool admin)
     {
         var builder = WebApplication.CreateSlimBuilder();
+        builder.Services.AddSingleton<IOwnerLookupService>(new TestOwnerLookupService());
         builder.Services.AddSingleton<ISpotifyOAuthService>(new RecordingOAuth());
-        builder.Services.AddSingleton<ISpotifyApiService>(_ => null!);
+        builder.Services.AddSingleton<ISpotifyApiService>(new NoUpstreamApi());
         builder.Services.AddSingleton<ISpotifyLibraryComparisonService>(_ => null!);
         builder.Services.AddSingleton(new SpotifyCollectionReadService(null!, TimeProvider.System));
         builder.Services.AddSingleton(new SpotifyRequestCoordinator(
             Microsoft.Extensions.Options.Options.Create(new MusicEnricherOptions()), TimeProvider.System));
-        builder.Services.AddSingleton<ICurrentUserAccessor>(new TestCurrentUserAccessor(TestCurrentUserAccessor.FriendUser));
+        builder.Services.AddSingleton<ICurrentUserAccessor>(new TestCurrentUserAccessor(TestCurrentUserAccessor.FriendUser with { Role = admin ? UserRole.Admin : UserRole.Member }));
         await using var app = builder.Build();
         ((IEndpointRouteBuilder)app).MapSpotifyEndpoints();
         var endpoint = ((IEndpointRouteBuilder)app).DataSources
@@ -79,9 +82,10 @@ public class SpotifyCallbackAuthorizationTests
     private static async Task<(int Status, string Body)> InvokeCallbackAsync(CurrentUser user, RecordingOAuth oauth)
     {
         var builder = WebApplication.CreateSlimBuilder();
+        builder.Services.AddSingleton<IOwnerLookupService>(new TestOwnerLookupService());
         builder.Services.AddSingleton<ISpotifyOAuthService>(oauth);
         // Other routes in the group only need their service types to be known so parameter binding resolves.
-        builder.Services.AddSingleton<ISpotifyApiService>(_ => null!);
+        builder.Services.AddSingleton<ISpotifyApiService>(new NoUpstreamApi());
         builder.Services.AddSingleton<ISpotifyLibraryComparisonService>(_ => null!);
         builder.Services.AddSingleton(new SpotifyCollectionReadService(null!, TimeProvider.System));
         builder.Services.AddSingleton(new SpotifyRequestCoordinator(
@@ -108,6 +112,15 @@ public class SpotifyCallbackAuthorizationTests
 
         ctx.Response.Body.Position = 0;
         return (ctx.Response.StatusCode, await new StreamReader(ctx.Response.Body).ReadToEndAsync());
+    }
+
+    private sealed class NoUpstreamApi : ISpotifyApiService
+    {
+        public Task<string?> GetAccountRevisionAsync(CancellationToken ct = default) => throw new NotSupportedException();
+        public Task<SpotifyLikedSongsResponse> GetLikedSongsAsync(int offset = 0, int limit = 50, CancellationToken ct = default) => throw new NotSupportedException();
+        public Task<SpotifyPlaylistsResponse> GetPlaylistsAsync(CancellationToken ct = default) => throw new NotSupportedException();
+        public Task<SpotifyPlaylistTracksResponse> GetPlaylistTracksAsync(string playlistId, int offset = 0, int limit = 50, CancellationToken ct = default) => throw new NotSupportedException();
+        public Task<SpotifyPlaylistLookupResult> GetPlaylistAsync(string playlistId, CancellationToken ct = default) => throw new NotSupportedException();
     }
 
     private sealed class RecordingOAuth : ISpotifyOAuthService

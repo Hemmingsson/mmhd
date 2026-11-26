@@ -6,11 +6,12 @@ namespace MusicHoarder.Api.Tests.Spotify;
 public class SpotifyCollectionReadServiceTests
 {
     [Fact]
-    public async Task HealthIsOwnerScopedExpiresAtEligibilityAndMakesNoUpstreamCalls()
+    public async Task HealthIsOwnerScopedAndRetainsEligibleWorkWithoutUpstreamCalls()
     {
         var clock = new ManualTimeProvider(new DateTimeOffset(2026, 11, 26, 12, 0, 0, TimeSpan.Zero));
         var api = new PageApi
         {
+            AccountRevision = "account-a",
             PlaylistPage = (offset, _) => offset == 0
                 ? Task.FromResult(Page(100, offset, "first"))
                 : Task.FromException<SpotifyPlaylistTracksResponse>(new SpotifyRateLimitException(TimeSpan.FromMinutes(3)))
@@ -22,8 +23,8 @@ public class SpotifyCollectionReadServiceTests
         await reader.ReadPlaylistAsync(owner, "p");
         var callsAfterRead = (api.VersionCalls, api.TrackCalls);
 
-        var ownerHealth = reader.GetHealth(owner);
-        var otherHealth = reader.GetHealth(otherOwner);
+        var ownerHealth = reader.GetHealth(owner, api.AccountRevision);
+        var otherHealth = reader.GetHealth(otherOwner, api.AccountRevision);
         Assert.Equal(1, ownerHealth.DeferredReads);
         Assert.Equal(clock.GetUtcNow() + TimeSpan.FromMinutes(3), ownerHealth.NextEligibleAt);
         Assert.Equal(0, otherHealth.DeferredReads);
@@ -31,9 +32,14 @@ public class SpotifyCollectionReadServiceTests
         Assert.Equal(callsAfterRead, (api.VersionCalls, api.TrackCalls));
 
         clock.Advance(TimeSpan.FromMinutes(3));
-        var eligibleHealth = reader.GetHealth(owner);
+        var eligibleHealth = reader.GetHealth(owner, api.AccountRevision);
         Assert.Equal(1, eligibleHealth.DeferredReads);
         Assert.Equal(clock.GetUtcNow(), eligibleHealth.NextEligibleAt);
+        Assert.Equal(callsAfterRead, (api.VersionCalls, api.TrackCalls));
+        api.AccountRevision = "account-b";
+        Assert.Equal(0, reader.GetHealth(owner, api.AccountRevision).DeferredReads);
+        Assert.Null(reader.GetHealth(owner, api.AccountRevision).NextEligibleAt);
+        Assert.Equal(0, reader.GetHealth(owner, null).DeferredReads);
         Assert.Equal(callsAfterRead, (api.VersionCalls, api.TrackCalls));
     }
 

@@ -79,10 +79,11 @@ public sealed class SpotifyCollectionReadService(ISpotifyApiService spotify, Tim
     }
 
     /// <summary>Returns only this owner's resumable collection work; no remote Spotify calls are made.</summary>
-    public SpotifyCollectionReadHealth GetHealth(Guid ownerId)
+    public SpotifyCollectionReadHealth GetHealth(Guid ownerId, string? accountRevision)
     {
+        if (string.IsNullOrEmpty(accountRevision)) return new(0, null);
         var now = time.GetUtcNow();
-        var prefix = ownerId.ToString("N") + ":";
+        var prefix = ownerId.ToString("N") + ":" + accountRevision + ":";
         var deferred = entries
             .Where(pair => pair.Key.StartsWith(prefix, StringComparison.Ordinal))
             .Select(pair => pair.Value)
