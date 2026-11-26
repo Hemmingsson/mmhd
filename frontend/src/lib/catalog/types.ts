@@ -1,3 +1,4 @@
+import type { ArtistReleaseKind } from '#lib/api-client.ts';
 /**
  * Wire DTOs for `/api/catalog`, mirrored field-for-field from
  * `MusicHoarder.Api/Catalog/CatalogContracts.cs` (camelCase JSON; enum-ish fields are strings).
@@ -462,4 +463,40 @@ export type CatalogStatusDto = {
 /** `GET /api/catalog/library-artist?name=` body when found. */
 export type CatalogLibraryArtistIdDto = {
   id: number;
+};
+
+/** The streaming catalogs the joint artist page matches ad hoc (`GET /api/catalog/joint/artist`). */
+export type CatalogJointSource = 'spotify' | 'deezer';
+
+/** `ok`, `unmatched` (no provable match), `disabled` (hidden), `failed` (provider unreadable). */
+export type CatalogJointStatus = 'ok' | 'unmatched' | 'disabled' | 'failed';
+
+export type CatalogJointReleaseDto = {
+  key: string;
+  kind: ArtistReleaseKind;
+  title: string;
+  year: number | null;
+  coverUrl: string | null;
+  owned: boolean;
+  /** The provider's own ids; what "Get" queues in-app. */
+  editionIds: string[];
+};
+
+export type CatalogJointSectionDto = {
+  source: CatalogJointSource;
+  status: CatalogJointStatus;
+  matchedName: string | null;
+  matchedId: string | null;
+  releases: CatalogJointReleaseDto[];
+  message: string | null;
+};
+
+export type CatalogSpotifyQueueResult = {
+  queued: number;
+  capped: number;
+  alreadyOwned: number;
+  alreadyQueued: number;
+  jobStarted: boolean;
+  title: string | null;
+  error: string | null;
 };

@@ -145,6 +145,43 @@ internal static class SpotifyCatalogJson
         }
     }
 
+    /// <summary>A <c>type=album</c> search body's hits with every credited artist, type, date and cover.</summary>
+    internal static IReadOnlyList<SpotifyArtistAlbum> ParseArtistAlbums(string json)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(json);
+            if (!doc.RootElement.TryGetProperty("albums", out var albums) ||
+                !albums.TryGetProperty("items", out var items) || items.ValueKind != JsonValueKind.Array)
+                return [];
+
+            static string? Str(JsonElement e, string name) =>
+                e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
+
+            var result = new List<SpotifyArtistAlbum>();
+            foreach (var item in items.EnumerateArray())
+            {
+                if (item.ValueKind != JsonValueKind.Object || Str(item, "id") is not { } id) continue;
+                var artists = new List<string>();
+                if (item.TryGetProperty("artists", out var arr) && arr.ValueKind == JsonValueKind.Array)
+                    foreach (var a in arr.EnumerateArray())
+                        if (a.ValueKind == JsonValueKind.Object && Str(a, "name") is { } an)
+                            artists.Add(an);
+                string? image = null;
+                if (item.TryGetProperty("images", out var images) && images.ValueKind == JsonValueKind.Array)
+                    foreach (var img in images.EnumerateArray())
+                        if (img.ValueKind == JsonValueKind.Object && Str(img, "url") is { } u) { image = u; break; }
+                result.Add(new SpotifyArtistAlbum(id, Str(item, "name"), artists, Str(item, "album_type"), Str(item, "release_date"), image));
+            }
+
+            return result;
+        }
+        catch (JsonException)
+        {
+            return [];
+        }
+    }
+
     /// <summary>A <c>type=artist</c> search body's hits, each with its first (largest) image.</summary>
     internal static IReadOnlyList<SpotifyArtistCandidate> ParseArtistCandidates(string json)
     {

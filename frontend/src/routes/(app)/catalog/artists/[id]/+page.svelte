@@ -2,6 +2,7 @@
   import { page } from '$app/state';
   import { ExternalLink } from '@lucide/svelte';
   import { fetchCatalogArtist } from '#lib/catalog/api.ts';
+  import CatalogJointArtistSections from '#lib/catalog/components/CatalogJointArtistSections.svelte';
   import CatalogImageGallery from '#lib/catalog/components/CatalogImageGallery.svelte';
   import CatalogOwnedBadge from '#lib/catalog/components/CatalogOwnedBadge.svelte';
   import CatalogReleaseCard from '#lib/catalog/components/CatalogReleaseCard.svelte';
@@ -33,7 +34,7 @@
   let roleFilter = $state<string | null>(null);
 
   $effect(() => {
-    id;
+    void id;
     roleFilter = null;
   });
 
@@ -65,12 +66,7 @@
 <div class="bg-background-grouped flex min-h-0 flex-1 flex-col">
   <ScrollArea class="min-h-0 flex-1">
     {#await detailPromise}
-      <PageToolbarV2
-        title="Artist"
-        meta="Loading…"
-        back={catalogBack}
-        grouped
-      />
+      <PageToolbarV2 title="Artist" meta="Loading…" back={catalogBack} grouped />
       <div class="mx-auto flex w-full max-w-3xl flex-col gap-4 px-4 pb-10 md:px-7" aria-busy="true">
         <Skeleton class="aspect-square max-w-xs rounded-xl" />
         <Skeleton class="h-4 w-2/3" />
@@ -142,8 +138,8 @@
               <h2 class="text-title-2 mb-2 md:text-lg">{section.label}</h2>
               <ul class="flex flex-col gap-1">
                 {#each section.list as rel (rel.artist.discogsId + rel.kind)}
+                  {@const relationHref = catalogRefHref('artist', rel.artist)}
                   <li>
-                    {@const relationHref = catalogRefHref('artist', rel.artist)}
                     {#if relationHref}
                       <a
                         href={relationHref}
@@ -186,7 +182,7 @@
 
         <section aria-labelledby="artist-discography">
           <div class="mb-2 flex flex-wrap items-end justify-between gap-2">
-            <h2 id="artist-discography" class="text-title-2 md:text-lg">Discography</h2>
+            <h2 id="artist-discography" class="text-title-2 md:text-lg">Discogs</h2>
             <CatalogOwnedBadge owned={detail.ownership.ownedReleases > 0} />
           </div>
           {#if rolesOf(detail).length > 1}
@@ -209,6 +205,9 @@
             {/each}
           </ul>
         </section>
+
+        <!-- Spotify and Deezer matched ad hoc to this artist, inline: no hop out of the app. -->
+        <CatalogJointArtistSections artistName={detail.name} />
       </div>
     {:catch err}
       <PageToolbarV2 title="Artist" back={{ label: 'Catalog', href: '/catalog' }} grouped />

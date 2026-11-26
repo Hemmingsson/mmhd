@@ -1,7 +1,9 @@
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
 import {
   catalogImageSrc,
+  fetchJointArtistSection,
   parseDiscogsRef,
+  queueSpotifyAlbum,
   resolveDiscogsArtist,
   resolveDiscogsLabel,
   resolveDiscogsMaster,
@@ -132,5 +134,69 @@ describe('catalogImageSrc', () => {
     };
     expect(catalogImageSrc(image, true)).toBe('https://i.discogs.com/t.jpg');
     expect(catalogImageSrc(image)).toBe('https://i.discogs.com/x.jpg');
+  });
+});
+
+describe('joint artist API helpers', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('fetchJointArtistSection requests the single-source endpoint with query params', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(
+        async () =>
+          new Response(
+            JSON.stringify({
+              source: 'spotify',
+              status: 'ok',
+              matchedName: 'Daft Punk',
+              matchedId: null,
+              releases: [],
+              message: null
+            }),
+            { status: 200 }
+          )
+      )
+    );
+
+    const section = await fetchJointArtistSection('spotify', 'Daft Punk');
+    expect(section.status).toBe('ok');
+    expect(fetch).toHaveBeenCalledWith(
+      '/api/mh/api/catalog/joint/artist?source=spotify&name=Daft+Punk',
+      expect.any(Object)
+    );
+  });
+
+  it('queueSpotifyAlbum posts artist, albumIds, and kind in-app', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(
+        async () =>
+          new Response(
+            JSON.stringify({
+              queued: 2,
+              capped: 0,
+              alreadyOwned: 0,
+              alreadyQueued: 0,
+              jobStarted: true,
+              title: 'Discovery',
+              error: null
+            }),
+            { status: 200 }
+          )
+      )
+    );
+
+    const res = await queueSpotifyAlbum('Daft Punk', ['s1'], 'album');
+    expect(res.queued).toBe(2);
+    expect(fetch).toHaveBeenCalledWith(
+      '/api/mh/api/catalog/joint/spotify/queue',
+      expect.objectContaining({
+        method: 'POST',
+        body: JSON.stringify({ artist: 'Daft Punk', albumIds: ['s1'], kind: 'album' })
+      })
+    );
   });
 });
