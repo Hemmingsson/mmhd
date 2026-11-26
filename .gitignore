@@ -491,6 +491,9 @@ $RECYCLE.BIN/
 .claude/*.md
 .claude/settings.local.json
 .claude/plans/
+
+# Atelier / mattias-workflow board state (backlog, logs, captures, scratch) — local only.
+.atelier/
 # playwright-cli session artifacts (page snapshots, console logs)
 .playwright-cli/
 .mmhd-local/

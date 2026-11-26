@@ -8,7 +8,7 @@ This repo is public on GitHub under the MIT license. Treat everything you commit
 
 - **Never commit secrets or credentials.** API keys, OAuth client secrets, Postgres passwords, Resend keys, etc. always come from environment variables, AppHost parameters, or user-secrets — never from tracked files. The committed `appsettings*.json` keep these fields empty; keep them that way.
 - **No private/personal data.** No personal emails, internal hostnames, IP addresses, private URLs, server names, or deployment endpoints in tracked files. Deployment targets (Dokploy URL/key, etc.) live only in GitHub Actions secrets.
-- **No local planning artifacts.** Don't commit scratch design docs, plan files, transcripts, or `.claude/` decision notes — those belong in your local environment, not the public history.
+- **No local planning artifacts.** Don't commit scratch design docs, plan files, transcripts, `.claude/` decision notes, or anything under **`.atelier/`** (the local backlog board, task logs, captures, and workflow artifacts from mattias-workflow / `backlog`) — those belong in your local environment, not the public history. **Ruling:** nothing under `.atelier/` is tracked; the whole directory is gitignored.
 - If you're unsure whether something is safe to publish, leave it out and ask.
 
 ## Commands
@@ -177,7 +177,7 @@ CI: `ci.yml` (dotnet + frontend) is required on `main`. `mobile.yml` is path-fil
 
 ## Branches and commits
 
-- Commit messages must follow [Conventional Commits](https://www.conventionalcommits.org/) — they drive the shared semantic-release version (see **Releases**). Use a descriptive, lowercase scope where it helps (`feat(spotify): ...`, `fix(apphost): ...`).
+- Commit messages must follow [Conventional Commits](https://www.conventionalcommits.org/) — they drive the shared semantic-release version (see **Releases**). Use a descriptive, lowercase scope where it helps (`feat(spotify): ...`, `fix(apphost): ...`). **Catalog / Discogs work** on `main` uses the same rule going forward (`feat(catalog):`, `fix(catalog):`, etc.); past commits on `main` are not rewritten.
 - Use short, descriptive branch names (e.g. `feat/spotify-isrc-matching`, `fix/oauth-redirect`). Reference a GitHub issue number in the PR when one exists.
 
 ## Frontend accessibility conventions (Apple HIG)
