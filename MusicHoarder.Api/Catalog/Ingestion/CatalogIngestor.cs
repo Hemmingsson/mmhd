@@ -42,19 +42,30 @@ public sealed partial class CatalogIngestor(
             if (!WriteTransactionSupported(db))
                 return await InvokeWriteAsync(write, trackedBefore, ct);
 
-            await using var tx = await db.Database.BeginTransactionAsync(ct);
-            try
+            var strategy = db.Database.CreateExecutionStrategy();
+            return await strategy.ExecuteAsync(
+                db,
+                async (_, _, attemptCancellationToken) =>
             {
-                var result = await write();
-                await tx.CommitAsync(ct);
-                return result;
-            }
-            catch
-            {
-                await tx.RollbackAsync(ct);
-                ForgetFailedWrite(trackedBefore);
-                throw;
-            }
+                await using var tx = await db.Database.BeginTransactionAsync(attemptCancellationToken);
+                try
+                {
+                    var result = await write();
+                    await tx.CommitAsync(attemptCancellationToken);
+                    return result;
+                }
+                catch
+                {
+                    // Cancellation must not prevent cleanup; the strategy may replay this whole
+                    // transaction, so discard rows touched by the failed attempt before re-querying.
+                    try { await tx.RollbackAsync(CancellationToken.None); }
+                    catch { /* disposal below still releases the connection/transaction */ }
+                    ForgetFailedWrite(trackedBefore);
+                    throw;
+                }
+            },
+                verifySucceeded: null,
+                cancellationToken: ct);
         }
         finally
         {

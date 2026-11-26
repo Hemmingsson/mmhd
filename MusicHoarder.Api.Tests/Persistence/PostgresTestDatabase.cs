@@ -58,6 +58,16 @@ public sealed class PostgresTestDatabase : IAsyncDisposable
         return new MusicHoarderDbContext(options.Options);
     }
 
+    /// <summary>A context with the same transient-failure strategy configured by the production API.</summary>
+    public MusicHoarderDbContext NewRetryingContext(params IInterceptor[] interceptors)
+    {
+        var options = new DbContextOptionsBuilder<MusicHoarderDbContext>()
+            .UseNpgsql(_connectionString, npgsql => npgsql.EnableRetryOnFailure());
+        if (interceptors.Length > 0)
+            options.AddInterceptors(interceptors);
+        return new MusicHoarderDbContext(options.Options);
+    }
+
     public async ValueTask DisposeAsync()
     {
         NpgsqlConnection.ClearAllPools();
