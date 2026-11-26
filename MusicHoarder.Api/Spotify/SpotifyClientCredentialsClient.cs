@@ -27,12 +27,14 @@ public sealed class SpotifyClientCredentialsClient(
     IOptions<MusicEnricherOptions> options,
     ILogger<SpotifyClientCredentialsClient> logger,
     TimeProvider time,
-    SpotifyRequestCoordinator? coordinator = null)
+    SpotifyRequestCoordinator? coordinator = null,
+    SpotifyCatalogResponseCache? catalogCache = null)
 {
     private const string AccountsTokenUrl = "https://accounts.spotify.com/api/token";
     private const string UserAgent = "MusicHoarder/1.0 (https://github.com/Jeffreyyvdb/MusicHoarder)";
     private const int MaxRetries = 3;
     private readonly SpotifyRequestCoordinator coordinator = coordinator ?? new(options, time);
+    private readonly SpotifyCatalogResponseCache catalogCache = catalogCache ?? new(time);
 
     private readonly ConcurrentDictionary<string, SemaphoreSlim> _tokenLocks = new(StringComparer.Ordinal);
 
@@ -49,6 +51,12 @@ public sealed class SpotifyClientCredentialsClient(
         if (string.IsNullOrWhiteSpace(clientId) || string.IsNullOrWhiteSpace(clientSecret))
             return null;
 
+        var key = SpotifyCatalogResponseCache.CreateKey(clientId, clientSecret, url);
+        return await catalogCache.GetOrCreateAsync(key, token => GetJsonUncachedAsync(clientId, clientSecret, url, token), ct);
+    }
+
+    private async Task<string?> GetJsonUncachedAsync(string clientId, string clientSecret, string url, CancellationToken ct)
+    {
         var endpoint = EndpointOf(url);
         var accessToken = await GetAccessTokenAsync(clientId, clientSecret, ct);
         if (accessToken is null)

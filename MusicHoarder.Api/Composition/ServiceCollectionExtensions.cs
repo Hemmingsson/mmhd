@@ -604,6 +604,7 @@ public static class ServiceCollectionExtensions
         services.AddSingleton<ISpotifyAppCredentialsProvider, SpotifyAppCredentialsProvider>();
         // Account OAuth and app client-credentials share one process-local Web API budget/cooldown.
         services.AddSingleton<SpotifyRequestCoordinator>();
+        services.AddSingleton<SpotifyCatalogResponseCache>();
 
         // The app-token transport (client-credentials token cache, rate limit, 429/401 policy) is
         // one singleton so every catalog lookup shares the token cache and the request budget.
@@ -613,7 +614,7 @@ public static class ServiceCollectionExtensions
             var cache = sp.GetRequiredService<Microsoft.Extensions.Caching.Memory.IMemoryCache>();
             var options = sp.GetRequiredService<IOptions<MusicEnricherOptions>>();
             var logger = sp.GetRequiredService<ILogger<SpotifyClientCredentialsClient>>();
-            return new SpotifyClientCredentialsClient(httpClient, cache, options, logger, sp.GetRequiredService<TimeProvider>(), sp.GetRequiredService<SpotifyRequestCoordinator>());
+            return new SpotifyClientCredentialsClient(httpClient, cache, options, logger, sp.GetRequiredService<TimeProvider>(), sp.GetRequiredService<SpotifyRequestCoordinator>(), sp.GetRequiredService<SpotifyCatalogResponseCache>());
         });
 
         services.AddSingleton<ISpotifyCatalogSearchService>(sp => new SpotifyCatalogSearchService(

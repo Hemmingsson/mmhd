@@ -53,6 +53,127 @@ public class SpotifyClientCredentialsClientTests
     }
 
     [Fact]
+    public async Task GetJsonAsync_CoalescesConcurrentWireGetsAcrossClientInstances()
+    {
+        var cache = new SpotifyCatalogResponseCache(TimeProvider.System);
+        var handler = new GatedCatalogHandler();
+        using var tokenCache = new MemoryCache(new MemoryCacheOptions());
+        var firstClient = CreateClient(handler, tokenCache, catalogCache: cache);
+        var secondClient = CreateClient(handler, tokenCache, catalogCache: cache);
+        var first = firstClient.GetJsonAsync("cid", "sec", Url, CancellationToken.None);
+        await handler.CatalogRequested.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        var second = secondClient.GetJsonAsync("cid", "sec", Url, CancellationToken.None);
+        Assert.False(second.IsCompleted);
+        handler.ReleaseCatalog.SetResult();
+
+        Assert.Equal("{\"id\":\"abc\"}", await first.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.Equal("{\"id\":\"abc\"}", await second.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.Equal(1, handler.CatalogRequests);
+        Assert.Equal(1, handler.TokenRequests);
+    }
+
+    [Fact]
+    public async Task GetJsonAsync_CanceledWaiterDoesNotCancelSharedWireRequest()
+    {
+        var handler = new GatedCatalogHandler();
+        var client = CreateClient(handler);
+        using var canceledWaiter = new CancellationTokenSource();
+        var first = client.GetJsonAsync("cid", "sec", Url, canceledWaiter.Token);
+        await handler.CatalogRequested.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        var second = client.GetJsonAsync("cid", "sec", Url, CancellationToken.None);
+        canceledWaiter.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => first);
+        handler.ReleaseCatalog.SetResult();
+
+        Assert.Equal("{\"id\":\"abc\"}", await second.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.Equal(1, handler.CatalogRequests);
+    }
+
+    [Fact]
+    public async Task GetJsonAsync_CachesSuccessfulJsonUntilItsFiveMinuteExpiry()
+    {
+        var clock = new ManualTimeProvider(new DateTimeOffset(2026, 11, 26, 12, 0, 0, TimeSpan.Zero));
+        var handler = new ScriptedHttpHandler();
+        handler.EnqueueToken();
+        handler.EnqueueJson("{\"n\":1}");
+        handler.EnqueueJson("{\"n\":2}");
+        var client = CreateClient(handler, timeProvider: clock);
+
+        Assert.Equal("{\"n\":1}", await client.GetJsonAsync("cid", "sec", Url, CancellationToken.None));
+        Assert.Equal("{\"n\":1}", await client.GetJsonAsync("cid", "sec", Url, CancellationToken.None));
+        clock.Advance(TimeSpan.FromMinutes(5));
+        Assert.Equal("{\"n\":2}", await client.GetJsonAsync("cid", "sec", Url, CancellationToken.None));
+        Assert.Equal(3, handler.SendCount);
+    }
+
+    [Fact]
+    public async Task GetJsonAsync_DistinguishesFullUrlAndCredentialContext()
+    {
+        var handler = new ScriptedHttpHandler();
+        handler.EnqueueToken("one"); handler.EnqueueJson("{\"n\":1}");
+        handler.EnqueueJson("{\"n\":2}");
+        handler.EnqueueJson("{\"n\":3}");
+        handler.EnqueueToken("two"); handler.EnqueueJson("{\"n\":4}");
+        handler.EnqueueJson("{\"n\":5}");
+        var client = CreateClient(handler);
+
+        Assert.Equal("{\"n\":1}", await client.GetJsonAsync("cid", "secret-one", SearchUrl + "&market=US", CancellationToken.None));
+        Assert.Equal("{\"n\":2}", await client.GetJsonAsync("cid", "secret-one", SearchUrl + "&market=GB", CancellationToken.None));
+        Assert.Equal("{\"n\":3}", await client.GetJsonAsync("cid", "secret-one", SearchUrl + "&market=US&limit=2", CancellationToken.None));
+        Assert.Equal("{\"n\":4}", await client.GetJsonAsync("cid-two", "secret-two", SearchUrl + "&market=US", CancellationToken.None));
+        Assert.Equal("{\"n\":5}", await client.GetJsonAsync("cid", "secret-two", SearchUrl + "&market=US", CancellationToken.None));
+        Assert.Equal(7, handler.SendCount);
+    }
+
+    [Fact]
+    public async Task GetJsonAsync_DoesNotCacheFailureMalformedJsonOrUnauthorized()
+    {
+        var handler = new ScriptedHttpHandler();
+        handler.EnqueueToken("stale");
+        handler.Enqueue(HttpStatusCode.InternalServerError);
+        handler.EnqueueJson("{\"retry\":true}");
+        handler.Enqueue(HttpStatusCode.OK, "not-json");
+        handler.EnqueueJson("{\"valid\":true}");
+        var client = CreateClient(handler);
+
+        Assert.Null(await client.GetJsonAsync("cid", "sec", Url, CancellationToken.None));
+        Assert.Equal("{\"retry\":true}", await client.GetJsonAsync("cid", "sec", Url, CancellationToken.None));
+        Assert.Equal("not-json", await client.GetJsonAsync("cid", "sec", Url + "?malformed", CancellationToken.None));
+        Assert.Equal("{\"valid\":true}", await client.GetJsonAsync("cid", "sec", Url + "?malformed", CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task CatalogCache_EvictsLeastRecentlyUsedEntriesToStayBounded()
+    {
+        var cache = new SpotifyCatalogResponseCache(TimeProvider.System);
+        for (var i = 0; i < SpotifyCatalogResponseCache.MaxEntries + 1; i++)
+        {
+            var key = $"key-{i}";
+            await cache.GetOrCreateAsync(key, _ => Task.FromResult<string?>("{}"), CancellationToken.None);
+        }
+        var calls = 0;
+        await cache.GetOrCreateAsync("key-0", _ => { calls++; return Task.FromResult<string?>("{} "); }, CancellationToken.None);
+        Assert.Equal(1, calls);
+        Assert.True(SpotifyCatalogResponseCache.MaxBytes >= SpotifyCatalogResponseCache.MaxEntryBytes);
+    }
+
+    [Fact]
+    public async Task CatalogCache_EvictsEntriesWhenByteBudgetIsReached()
+    {
+        var cache = new SpotifyCatalogResponseCache(TimeProvider.System);
+        var paddedJson = "{\"v\":\"" + new string('x', SpotifyCatalogResponseCache.MaxEntryBytes - 8) + "\"}";
+        Assert.Equal(SpotifyCatalogResponseCache.MaxEntryBytes, Encoding.UTF8.GetByteCount(paddedJson));
+        for (var i = 0; i < SpotifyCatalogResponseCache.MaxBytes / SpotifyCatalogResponseCache.MaxEntryBytes + 1; i++)
+        {
+            var key = $"large-{i}";
+            await cache.GetOrCreateAsync(key, _ => Task.FromResult<string?>(paddedJson), CancellationToken.None);
+        }
+        var calls = 0;
+        await cache.GetOrCreateAsync("large-0", _ => { calls++; return Task.FromResult<string?>(paddedJson); }, CancellationToken.None);
+        Assert.Equal(1, calls);
+    }
+
+    [Fact]
     public async Task GetJsonAsync_RequestsTheTokenWithBasicAuthAndTheClientCredentialsGrant()
     {
         var handler = new ScriptedHttpHandler();
@@ -98,9 +219,9 @@ public class SpotifyClientCredentialsClientTests
         handler.EnqueueJson("{}");
 
         var client = CreateClient(handler);
-        _ = await client.GetJsonAsync("client-one", "s1", Url, CancellationToken.None);
-        _ = await client.GetJsonAsync("client-two", "s2", Url, CancellationToken.None);
-        _ = await client.GetJsonAsync("client-one", "s1", Url, CancellationToken.None);
+        _ = await client.GetJsonAsync("client-one", "s1", Url + "?token-check=1", CancellationToken.None);
+        _ = await client.GetJsonAsync("client-two", "s2", Url + "?token-check=2", CancellationToken.None);
+        _ = await client.GetJsonAsync("client-one", "s1", Url + "?token-check=3", CancellationToken.None);
 
         Assert.Equal(5, handler.SendCount);
         Assert.Equal("tok-one", handler.Requests[1].AuthParameter);
@@ -167,14 +288,14 @@ public class SpotifyClientCredentialsClientTests
         handler.EnqueueJson("{}");
 
         var client = CreateClient(handler, cache);
-        _ = await client.GetJsonAsync("cid", "sec", Url, CancellationToken.None);
+        _ = await client.GetJsonAsync("cid", "sec", Url + "?token-check=2", CancellationToken.None);
 
         clock.Advance(TimeSpan.FromSeconds(3500));
-        _ = await client.GetJsonAsync("cid", "sec", Url, CancellationToken.None);
+        _ = await client.GetJsonAsync("cid", "sec", Url + "?token-check=3", CancellationToken.None);
         Assert.Equal("first", handler.Requests[^1].AuthParameter);
 
         clock.Advance(TimeSpan.FromSeconds(20));
-        _ = await client.GetJsonAsync("cid", "sec", Url, CancellationToken.None);
+        _ = await client.GetJsonAsync("cid", "sec", Url + "?token-check=1", CancellationToken.None);
         Assert.Equal(HttpMethod.Post, handler.Requests[^2].Method);
         Assert.Equal("second", handler.Requests[^1].AuthParameter);
     }
@@ -192,11 +313,11 @@ public class SpotifyClientCredentialsClientTests
         handler.EnqueueJson("{}");
 
         var client = CreateClient(handler, cache);
-        _ = await client.GetJsonAsync("cid", "sec", Url, CancellationToken.None);
+        _ = await client.GetJsonAsync("cid", "sec", Url + "?token-check=2", CancellationToken.None);
 
         // expires_in - 90 would be negative; the floor keeps the token for 120 s instead.
         clock.Advance(TimeSpan.FromSeconds(100));
-        _ = await client.GetJsonAsync("cid", "sec", Url, CancellationToken.None);
+        _ = await client.GetJsonAsync("cid", "sec", Url + "?token-check=3", CancellationToken.None);
         Assert.Equal("first", handler.Requests[^1].AuthParameter);
 
         clock.Advance(TimeSpan.FromSeconds(30));
@@ -400,6 +521,22 @@ public class SpotifyClientCredentialsClientTests
     }
 
     [Fact]
+    public async Task GetJsonAsync_FinalUnauthorizedIsNotCached()
+    {
+        var handler = new ScriptedHttpHandler();
+        handler.EnqueueToken("stale");
+        handler.Enqueue(HttpStatusCode.Unauthorized);
+        handler.EnqueueToken("fresh");
+        handler.Enqueue(HttpStatusCode.Unauthorized);
+        handler.EnqueueJson("{\"recovered\":true}");
+        var client = CreateClient(handler);
+
+        Assert.Null(await client.GetJsonAsync("cid", "sec", Url, CancellationToken.None));
+        Assert.Equal("{\"recovered\":true}", await client.GetJsonAsync("cid", "sec", Url, CancellationToken.None));
+        Assert.Equal(5, handler.SendCount);
+    }
+
+    [Fact]
     public async Task GetJsonAsync_RefreshAfterUnauthorizedFails_ReturnsNull()
     {
         var handler = new ScriptedHttpHandler();
@@ -439,7 +576,8 @@ public class SpotifyClientCredentialsClientTests
         HttpMessageHandler handler,
         IMemoryCache? cache = null,
         TimeProvider? timeProvider = null,
-        int maxInlineRetryAfterSeconds = 30)
+        int maxInlineRetryAfterSeconds = 30,
+        SpotifyCatalogResponseCache? catalogCache = null)
     {
         cache ??= new MemoryCache(new MemoryCacheOptions());
         var httpClient = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(30) };
@@ -452,7 +590,32 @@ public class SpotifyClientCredentialsClientTests
         });
         return new SpotifyClientCredentialsClient(
             httpClient, cache, opts, NullLogger<SpotifyClientCredentialsClient>.Instance, timeProvider ?? TimeProvider.System,
-            new SpotifyRequestCoordinator(opts, timeProvider ?? TimeProvider.System));
+            new SpotifyRequestCoordinator(opts, timeProvider ?? TimeProvider.System), catalogCache);
+    }
+
+    private sealed class GatedCatalogHandler : HttpMessageHandler
+    {
+        private int _catalogRequests;
+        private int _tokenRequests;
+        public TaskCompletionSource CatalogRequested { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource ReleaseCatalog { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public int CatalogRequests => Volatile.Read(ref _catalogRequests);
+        public int TokenRequests => Volatile.Read(ref _tokenRequests);
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            if (request.Method == HttpMethod.Post)
+            {
+                Interlocked.Increment(ref _tokenRequests);
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                { Content = new StringContent("{\"access_token\":\"tok\",\"expires_in\":3600}", Encoding.UTF8, "application/json") };
+            }
+            Interlocked.Increment(ref _catalogRequests);
+            CatalogRequested.TrySetResult();
+            await ReleaseCatalog.Task.WaitAsync(cancellationToken);
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            { Content = new StringContent("{\"id\":\"abc\"}", Encoding.UTF8, "application/json") };
+        }
     }
 
     private sealed class ManualClock : ISystemClock
