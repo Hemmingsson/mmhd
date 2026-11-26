@@ -61,7 +61,7 @@ public class SpotifyCollectionReadServiceTests
     }
 
     [Fact]
-    public async Task EmptyPageNeverCompletesOrReplacesACollection()
+    public async Task EmptyCollectionCompletesAfterValidation()
     {
         var api = new PageApi();
         api.PlaylistPage = (_, _) => Task.FromResult(Page(0, 0, "empty"));
@@ -69,8 +69,125 @@ public class SpotifyCollectionReadServiceTests
 
         var result = await reader.ReadPlaylistAsync(Guid.NewGuid(), "p");
 
-        Assert.False(result.IsComplete);
+        Assert.True(result.IsComplete);
         Assert.Empty(result.Items);
+    }
+
+    [Fact]
+    public async Task UnexpectedEmptyPageDoesNotComplete()
+    {
+        var api = new PageApi { PlaylistPage = (_, _) => Task.FromResult(new SpotifyPlaylistTracksResponse(100, 0, 50, [])) };
+        var result = await new SpotifyCollectionReadService(api, TimeProvider.System).ReadPlaylistAsync(Guid.NewGuid(), "p");
+        Assert.False(result.IsComplete);
+    }
+
+    [Fact]
+    public async Task LargeCollectionRestartsDroppedPrefixInsteadOfPublishingOnlyTail()
+    {
+        var clock = new ManualTimeProvider(DateTimeOffset.UtcNow);
+        var limited = true;
+        var api = new PageApi();
+        api.PlaylistPage = (offset, _) => limited && offset == 5050
+            ? Task.FromException<SpotifyPlaylistTracksResponse>(new SpotifyRateLimitException(TimeSpan.FromHours(10)))
+            : Task.FromResult(Page(6000, offset, "page-" + offset));
+        var reader = new SpotifyCollectionReadService(api, clock);
+        var owner = Guid.NewGuid();
+        Assert.False((await reader.ReadPlaylistAsync(owner, "p")).IsComplete);
+        limited = false;
+        clock.Advance(TimeSpan.FromHours(10));
+        var result = await reader.ReadPlaylistAsync(owner, "p");
+        Assert.True(result.IsComplete);
+        Assert.Equal(6000, result.Items.Count);
+        Assert.Equal("page-0-0", result.Items[0].SpotifyId);
+    }
+
+    [Fact]
+    public async Task ClosingVersionRateLimitResumesValidationWithoutReadingPastEnd()
+    {
+        var clock = new ManualTimeProvider(DateTimeOffset.UtcNow);
+        var api = new PageApi();
+        api.VersionRead = () => api.VersionCalls == 2
+            ? Task.FromException<SpotifyPlaylistLookupResult>(new SpotifyRateLimitException(TimeSpan.FromHours(10)))
+            : Task.FromResult(api.Lookup("p"));
+        var reader = new SpotifyCollectionReadService(api, clock);
+        var owner = Guid.NewGuid();
+        Assert.False((await reader.ReadPlaylistAsync(owner, "p")).IsComplete);
+        clock.Advance(TimeSpan.FromHours(10));
+        var result = await reader.ReadPlaylistAsync(owner, "p");
+        Assert.True(result.IsComplete);
+        Assert.Single(result.Items);
+        Assert.Equal(1, api.TrackCalls);
+    }
+
+    [Fact]
+    public async Task LongCooldownRetainsPrefixForDelayedSweep()
+    {
+        var clock = new ManualTimeProvider(DateTimeOffset.UtcNow);
+        var api = new PageApi();
+        api.PlaylistPage = (offset, _) => offset == 0
+            ? Task.FromResult(Page(100, offset, "first"))
+            : Task.FromException<SpotifyPlaylistTracksResponse>(new SpotifyRateLimitException(TimeSpan.FromHours(10)));
+        var reader = new SpotifyCollectionReadService(api, clock);
+        var owner = Guid.NewGuid();
+        await reader.ReadPlaylistAsync(owner, "p");
+        clock.Advance(TimeSpan.FromHours(12));
+        api.PlaylistPage = (offset, _) => Task.FromResult(Page(100, offset, "resumed"));
+        var result = await reader.ReadPlaylistAsync(owner, "p");
+        Assert.True(result.IsComplete);
+        Assert.Equal("first-0", result.Items[0].SpotifyId);
+        Assert.Equal([0, 50, 50], api.TrackOffsets);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(75)]
+    public async Task LikedClosingRateLimitResumesValidation(int total)
+    {
+        var clock = new ManualTimeProvider(DateTimeOffset.UtcNow);
+        var api = new PageApi { LikedTotal = total };
+        var closingCall = total == 0 ? 2 : 3;
+        api.LikedFailure = () => api.LikedCalls == closingCall
+            ? new SpotifyRateLimitException(TimeSpan.FromHours(10)) : null;
+        var reader = new SpotifyCollectionReadService(api, clock);
+        var owner = Guid.NewGuid();
+        Assert.False((await reader.ReadLikedSongsAsync(owner)).IsComplete);
+        clock.Advance(TimeSpan.FromHours(10));
+        var result = await reader.ReadLikedSongsAsync(owner);
+        Assert.True(result.IsComplete);
+        Assert.Equal(total, result.Items.Count);
+        Assert.Equal(total == 0 ? new[] { 0, 0, 0, 0 } : new[] { 0, 50, 0, 0, 0 }, api.LikedOffsets);
+    }
+
+    [Fact]
+    public async Task CancelledWaitersAndRepeatedGateHandoffsNeverOverlapReads()
+    {
+        var api = new PageApi();
+        var active = 0;
+        var peak = 0;
+        api.VersionRead = async () =>
+        {
+            var count = Interlocked.Increment(ref active);
+            peak = Math.Max(peak, count);
+            await Task.Yield();
+            Interlocked.Decrement(ref active);
+            return api.Lookup("p");
+        };
+        var reader = new SpotifyCollectionReadService(api, TimeProvider.System);
+        var owner = Guid.NewGuid();
+        for (var round = 0; round < 10; round++)
+        {
+            using var cancelled = new CancellationTokenSource();
+            var reads = Enumerable.Range(0, 20).Select(async index =>
+            {
+                try { await reader.ReadPlaylistAsync(owner, "p", index % 2 == 0 ? cancelled.Token : CancellationToken.None); }
+                catch (OperationCanceledException) when (index % 2 == 0) { }
+            }).ToArray();
+            cancelled.Cancel();
+            await Task.WhenAll(reads);
+        }
+        Assert.Equal(1, peak);
+        Assert.True((await reader.ReadPlaylistAsync(owner, "p")).IsComplete);
+        Assert.Equal(1, api.TrackCalls);
     }
 
     [Fact]
@@ -211,14 +328,21 @@ public class SpotifyCollectionReadServiceTests
         public int TrackCalls { get; private set; }
         public List<int> TrackOffsets { get; } = [];
         public int LikedCalls { get; private set; }
+        public List<int> LikedOffsets { get; } = [];
+        public Func<Exception?>? LikedFailure { get; set; }
         public int LikedTotal { get; set; }
         public string? AccountRevision { get; set; }
+        public int VersionCalls { get; private set; }
+        public Func<Task<SpotifyPlaylistLookupResult>>? VersionRead { get; set; }
+        public SpotifyPlaylistLookupResult Lookup(string id) => new(true, new SpotifyPlaylistItem(id, "playlist", null, null, 100, null, Version), false, null);
         public string Version { get; set; } = "v1";
         public Func<int, CancellationToken, Task<SpotifyPlaylistTracksResponse>> PlaylistPage { get; set; } = (_, _) => Task.FromResult(Page(1, 0, "default"));
         public Task<string?> GetAccountRevisionAsync(CancellationToken ct = default) => Task.FromResult(AccountRevision);
         public Task<SpotifyLikedSongsResponse> GetLikedSongsAsync(int offset = 0, int limit = 50, CancellationToken ct = default)
         {
             LikedCalls++;
+            LikedOffsets.Add(offset);
+            if (LikedFailure?.Invoke() is { } failure) return Task.FromException<SpotifyLikedSongsResponse>(failure);
             return Task.FromResult(new SpotifyLikedSongsResponse(LikedTotal, offset, limit,
                 Enumerable.Range(offset, Math.Min(limit, Math.Max(0, LikedTotal - offset)))
                     .Select(id => new SpotifyTrackItem("liked-" + id, "title", "artist", "album", null, 10, default)).ToArray()));
@@ -230,7 +354,10 @@ public class SpotifyCollectionReadServiceTests
             TrackOffsets.Add(offset);
             return PlaylistPage(offset, ct);
         }
-        public Task<SpotifyPlaylistLookupResult> GetPlaylistAsync(string playlistId, CancellationToken ct = default) =>
-            Task.FromResult(new SpotifyPlaylistLookupResult(true, new SpotifyPlaylistItem(playlistId, "playlist", null, null, 100, null, Version), false, null));
+        public Task<SpotifyPlaylistLookupResult> GetPlaylistAsync(string playlistId, CancellationToken ct = default)
+        {
+            VersionCalls++;
+            return VersionRead?.Invoke() ?? Task.FromResult(Lookup(playlistId));
+        }
     }
 }

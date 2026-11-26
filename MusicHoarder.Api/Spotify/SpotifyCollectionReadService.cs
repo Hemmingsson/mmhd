@@ -19,11 +19,13 @@ public sealed class SpotifyCollectionReadService(ISpotifyApiService spotify, Tim
 {
     private static readonly TimeSpan VersionedCompleteTtl = TimeSpan.FromMinutes(30);
     private static readonly TimeSpan VersionlessCompleteTtl = TimeSpan.FromSeconds(15);
-    private static readonly TimeSpan PartialTtl = TimeSpan.FromMinutes(20);
+    private static readonly TimeSpan PartialTtl = TimeSpan.FromHours(4);
     private const int MaxEntries = 64;
     private const int MaxCachedTracks = 5_000;
     private readonly ConcurrentDictionary<string, Entry> entries = new(StringComparer.Ordinal);
-    private readonly ConcurrentDictionary<string, SemaphoreSlim> gates = new(StringComparer.Ordinal);
+    // References include callers waiting to enter, so removal cannot split one key across two gates.
+    private readonly Dictionary<string, ReadGate> gates = new(StringComparer.Ordinal);
+    private readonly object gatesLock = new();
 
     public async Task<SpotifyCollectionSnapshot> ReadLikedSongsAsync(Guid ownerId, CancellationToken ct = default)
     {
@@ -85,25 +87,26 @@ public sealed class SpotifyCollectionReadService(ISpotifyApiService spotify, Tim
         string? knownSnapshotId,
         CancellationToken ct)
     {
-        var now = time.GetUtcNow();
-        entries.TryGetValue(key, out var entry);
-        if (entry is not null && entry.ExpiresAt <= now)
-        {
-            entries.TryRemove(key, out _);
-            entry = null;
-        }
-        if (maxPages is not null) entry = null;
-        if (entry?.NextEligibleAt is { } eligible && eligible > now)
-            return new(Array.Empty<SpotifyTrackItem>(), false, entry.SnapshotId, Total: entry.Total);
-
         string? version = null;
-
-        var gate = gates.GetOrAdd(key, _ => new SemaphoreSlim(1, 1));
-        await gate.WaitAsync(ct);
+        ReadGate gate;
+        lock (gatesLock)
+        {
+            if (!gates.TryGetValue(key, out gate!))
+                gates[key] = gate = new ReadGate();
+            gate.References++;
+        }
+        var entered = false;
         try
         {
-            now = time.GetUtcNow();
-            entries.TryGetValue(key, out entry);
+            await gate.Semaphore.WaitAsync(ct);
+            entered = true;
+            var now = time.GetUtcNow();
+            entries.TryGetValue(key, out var entry);
+            if (entry is not null && entry.ExpiresAt <= now)
+            {
+                entries.TryRemove(key, out _);
+                entry = null;
+            }
             if (maxPages is not null) entry = null;
             if (entry?.NextEligibleAt is { } next && next > now)
                 return new(Array.Empty<SpotifyTrackItem>(), false, entry.SnapshotId, Total: entry.Total);
@@ -140,7 +143,7 @@ public sealed class SpotifyCollectionReadService(ISpotifyApiService spotify, Tim
             {
                 // Liked Songs has no snapshot id. Before resuming stored offsets, compare page zero
                 // with the accepted prefix. A changed prefix restarts from the current first page.
-                if (items.Count > 0 && version is null)
+                if (offset > 0 && version is null)
                 {
                     var verifiedPage = await readPage(0, ct);
                     firstPage = verifiedPage.Items;
@@ -156,45 +159,44 @@ public sealed class SpotifyCollectionReadService(ISpotifyApiService spotify, Tim
                         return new(entry.Items.ToArray(), true, null, Total: entry.Total);
                     }
                 }
-                while (true)
+                // An accepted final page may still be awaiting the closing version check after a 429.
+                while (offset == 0 || offset < total)
                 {
                     ct.ThrowIfCancellationRequested();
                     var page = await readPage(offset, ct);
-                    if (page.Items.Count == 0)
+                    if (page.Items.Count == 0 && !(offset == 0 && page.Total == 0))
+                        return new(items.ToArray(), false, version, Total: page.Total);
+                    if (page.NextOffset <= offset)
                         return new(items.ToArray(), false, version, Total: page.Total);
                     if (offset == 0) firstPage = page.Items.ToArray();
                     items.AddRange(page.Items);
                     total = page.Total;
                     offset = page.NextOffset;
                     pages++;
-                    if (offset >= page.Total || page.Items.Count == 0)
-                    {
-                        if (readVersion is not null && !string.Equals(await readVersion(ct), version, StringComparison.Ordinal))
-                        {
-                            entries.TryRemove(key, out _);
-                            return new(Array.Empty<SpotifyTrackItem>(), false, version, Total: total);
-                        }
-                        if (version is null && firstPage is not null)
-                        {
-                            var currentFirstPage = await readPage(0, ct);
-                            if (currentFirstPage.Total != total || !SameIds(firstPage, currentFirstPage.Items))
-                            {
-                                entries.TryRemove(key, out _);
-                                return new(Array.Empty<SpotifyTrackItem>(), false, null, Total: total);
-                            }
-                        }
-                        var completeTtl = version is null ? VersionlessCompleteTtl : VersionedCompleteTtl;
-                        var completed = new Entry(version, items, total, offset, true, time.GetUtcNow() + completeTtl);
-                        if (items.Count <= MaxCachedTracks) entries[key] = completed;
-                        else entries.TryRemove(key, out _);
-                        Trim();
-                        return new(items.ToArray(), true, version, Total: total);
-                    }
+                    if (offset >= total) break;
                     if (maxPages is { } cap && pages >= cap)
-                    {
                         return new(items.ToArray(), false, version, Total: total);
+                }
+                if (readVersion is not null && !string.Equals(await readVersion(ct), version, StringComparison.Ordinal))
+                {
+                    entries.TryRemove(key, out _);
+                    return new(Array.Empty<SpotifyTrackItem>(), false, version, Total: total);
+                }
+                if (version is null && firstPage is not null)
+                {
+                    var currentFirstPage = await readPage(0, ct);
+                    if (currentFirstPage.Total != total || !SameIds(firstPage, currentFirstPage.Items))
+                    {
+                        entries.TryRemove(key, out _);
+                        return new(Array.Empty<SpotifyTrackItem>(), false, null, Total: total);
                     }
                 }
+                var completeTtl = version is null ? VersionlessCompleteTtl : VersionedCompleteTtl;
+                var completed = new Entry(version, items, total, offset, true, time.GetUtcNow() + completeTtl);
+                if (items.Count <= MaxCachedTracks) entries[key] = completed;
+                else entries.TryRemove(key, out _);
+                Trim();
+                return new(items.ToArray(), true, version, Total: total);
             }
             catch (SpotifyRateLimitException ex)
             {
@@ -204,9 +206,15 @@ public sealed class SpotifyCollectionReadService(ISpotifyApiService spotify, Tim
         }
         finally
         {
-            gate.Release();
-            if (gate.CurrentCount == 1)
-                gates.TryRemove(new KeyValuePair<string, SemaphoreSlim>(key, gate));
+            if (entered) gate.Semaphore.Release();
+            lock (gatesLock)
+            {
+                if (--gate.References == 0)
+                {
+                    gates.Remove(key);
+                    gate.Semaphore.Dispose();
+                }
+            }
         }
     }
 
@@ -219,11 +227,12 @@ public sealed class SpotifyCollectionReadService(ISpotifyApiService spotify, Tim
     private void StoreDeferred(string key, string? version, IReadOnlyList<SpotifyTrackItem> items, int total, int nextOffset, int? maxPages, TimeSpan retryAfter)
     {
         var now = time.GetUtcNow();
-        var nextEligibleAt = now + retryAfter;
-        var expiresAt = nextEligibleAt > now + PartialTtl
-            ? nextEligibleAt + TimeSpan.FromMinutes(1)
-            : now + PartialTtl;
+        var delay = retryAfter > TimeSpan.Zero ? retryAfter : TimeSpan.FromSeconds(5);
+        var nextEligibleAt = AddClamped(now, delay);
+        // Retain a useful resume window after eligibility, including the default two-hour comparison sweep.
+        var expiresAt = AddClamped(nextEligibleAt, PartialTtl);
         var retainedItems = items.Count <= MaxCachedTracks ? items.ToArray() : Array.Empty<SpotifyTrackItem>();
+        if (items.Count > MaxCachedTracks) nextOffset = 0;
         if (maxPages is null)
             entries[key] = new Entry(version, retainedItems, total, nextOffset, false, expiresAt) { NextEligibleAt = nextEligibleAt };
         Trim();
@@ -238,6 +247,15 @@ public sealed class SpotifyCollectionReadService(ISpotifyApiService spotify, Tim
 
     private static bool SameIds(IEnumerable<SpotifyTrackItem> left, IEnumerable<SpotifyTrackItem> right) =>
         left.Select(x => x.SpotifyId).SequenceEqual(right.Select(x => x.SpotifyId), StringComparer.Ordinal);
+
+    private static DateTimeOffset AddClamped(DateTimeOffset value, TimeSpan delay) =>
+        delay > DateTimeOffset.MaxValue - value ? DateTimeOffset.MaxValue : value + delay;
+
+    private sealed class ReadGate
+    {
+        public SemaphoreSlim Semaphore { get; } = new(1, 1);
+        public int References { get; set; }
+    }
 
     private sealed record Entry(string? SnapshotId, IReadOnlyList<SpotifyTrackItem> Items, int Total, int NextOffset, bool Complete, DateTimeOffset ExpiresAt)
     {
