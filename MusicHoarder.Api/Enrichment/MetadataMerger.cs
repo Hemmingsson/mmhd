@@ -65,6 +65,9 @@ public static class MetadataMerger
 
         // A supporting provider's release fields fill gaps but never replace curated values.
         bool Supporting(string field) => supportingFields?.Contains(field) == true;
+        var genreUpgrade = Supporting("Genre")
+            ? FieldAuthority.IsStylesOfStoredGenre(song.Genre, winner.Genre)
+            : highConsensus;
 
         // Recording/identity fields: the agreeing cluster already corroborated these, so the blanket
         // consensus flag governs whether they may upgrade a good curated value.
@@ -96,15 +99,11 @@ public static class MetadataMerger
         // Descriptive metadata. These are enrichment-sourced (the row starts null), so the initial
         // fill always applies; the gating below only decides rare re-enrichment conflicts. Album-level
         // descriptive fields (label/catalog/upc/copyright/album-artist-sort) are gated on the same
-        // per-field corroboration as the other album-level fields. Genres accumulate canonical
-        // terms; original provider vocabulary remains independently available in Tags.
+        // per-field corroboration as the other album-level fields; genre is recording-level and gated
+        // on <paramref name="genreUpgrade"/> (Discogs styles may replace stored genre+broad only when
+        // <see cref="FieldAuthority.IsStylesOfStoredGenre"/>). Original provider vocabulary lives in Tags.
         song.Tags = ProviderTags.Combine(song.Tags.Concat(ProviderTags.LegacyTerms(song.Genre)).Concat(ProviderTags.FromResult(winner.Genre, winner.Tags, winner.MatchedBy)));
-        var genre = DiscogsGenres.Normalize(MultiValue.Join(new[] { song.Genre, winner.Genre }));
-        if (genre != song.Genre)
-        {
-            changes.Add(new FieldChange("Genre", song.Genre, genre, Applied: true));
-            song.Genre = genre;
-        }
+        MergeText(song, "Genre", song.Genre, DiscogsGenres.Normalize(winner.Genre), v => song.Genre = v, genreUpgrade, changes);
         MergeText(song, "Composer", song.Composer, winner.Composer, v => song.Composer = v, highConsensus, changes);
         MergeText(song, "ArtistSort", song.ArtistSort, winner.ArtistSort, v => song.ArtistSort = v, highConsensus, changes);
         MergeText(song, "Label", song.Label, winner.Label, v => song.Label = v, Upgrade("Label"), changes);

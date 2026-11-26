@@ -1131,6 +1131,7 @@ public class SongMetadata
 
         // Descriptive metadata is enrichment-sourced (no captured original to restore), so clear it.
         Genre = null;
+        Tags = [];
         ReleaseDate = null;
         OriginalReleaseDate = null;
         Upc = null;
