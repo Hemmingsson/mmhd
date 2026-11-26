@@ -290,7 +290,7 @@ public static class ServiceCollectionExtensions
             client.DefaultRequestHeaders.UserAgent.ParseAdd("MusicHoarder/1.0 (+https://github.com/Jeffreyyvdb/MusicHoarder)");
             client.Timeout = TimeSpan.FromSeconds(10);
         });
-        services.AddScoped<ILibraryTagWriter, TagLibLibraryTagWriter>();
+        services.AddScoped<ILibraryTagWriter>(sp => new TagLibLibraryTagWriter(sp.GetRequiredService<DiscogsGenreLookup>()));
         services.AddScoped<ILibraryDestinationCleaner, LibraryDestinationCleaner>();
         services.AddScoped<ILibraryBuilderService, LibraryBuilderService>();
         services.AddScoped<IPipelinePurgeService, PipelinePurgeService>();

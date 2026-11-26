@@ -535,7 +535,7 @@
     extra: Partial<Row> = {}
   ): Row[] => (value && value.trim() ? [{ label, value: value.trim(), ...extra }] : []);
 
-  const tags = $derived(trackTags(song.tags));
+  const tags = $derived(trackTags(songDetail?.tags ?? song.tags));
   const songRows = $derived<Row[]>([
     { label: 'Title', value: trackTitle },
     { label: 'Artist', value: trackArtist, href: artistHref },

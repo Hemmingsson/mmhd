@@ -122,7 +122,7 @@ public sealed record SharedSongRowDto
             DurationSeconds = song.DurationSeconds,
             DurationMs = song.DurationMs,
             Bitrate = song.Bitrate,
-            Genre = Metadata.DiscogsGenres.Normalize(song.Genre),
+            Genre = song.Genre,
             Tags = Metadata.ProviderTags.Combine(song.Tags),
             ReleaseDate = song.ReleaseDate,
             OriginalReleaseDate = song.OriginalReleaseDate,

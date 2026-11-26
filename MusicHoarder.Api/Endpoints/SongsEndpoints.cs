@@ -347,7 +347,6 @@ public static class SongsEndpoints
                 s.AcoustIdTrackId,
                 s.LrclibId,
                 s.Genre,
-                s.Tags,
                 s.ReleaseDate,
                 s.Label,
                 s.EnrichmentStatus,
@@ -431,7 +430,7 @@ public static class SongsEndpoints
             s.HasCoverArt,
             s.HasFingerprint,
                 s.Isrc, s.MusicBrainzId, s.MusicBrainzReleaseId, s.SpotifyId, s.AcoustIdTrackId, s.LrclibId,
-            Genre = Metadata.DiscogsGenres.Normalize(s.Genre), Tags = Metadata.ProviderTags.Combine(s.Tags), s.ReleaseDate, s.Label,
+            s.Genre, s.ReleaseDate, s.Label,
             s.EnrichmentStatus, s.MatchedBy, s.MatchConfidence,
             MatchWarnings = matchWarnings,
             // Released vs unreleased (leak/snippet/stem), derived from the tracker category the

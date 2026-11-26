@@ -128,4 +128,29 @@ public class SharedProjectionSurfaceTests
                 hasMusicVideo: false,
                 state: null);
     }
+
+    [Fact]
+    public void Shared_row_emits_raw_genre_matching_owner_list_while_retaining_tags()
+    {
+        var dto = SharedSongRowDto.From(
+            new SongMetadata
+            {
+                Id = 1,
+                OwnerUserId = Guid.NewGuid(),
+                SourcePath = "/src/a.flac",
+                FileName = "a.flac",
+                Extension = ".flac",
+                FileSizeBytes = 1,
+                LastModifiedUtc = DateTime.UtcNow,
+                IndexedAtUtc = DateTime.UtcNow,
+                Genre = "Hip Hop; Rap",
+                Tags = [" swedish house ", "swedish house", "House"],
+            },
+            sharedByUserId: Guid.NewGuid(),
+            hasMusicVideo: false,
+            state: null);
+
+        Assert.Equal("Hip Hop; Rap", dto.Genre);
+        Assert.Equal(["swedish house", "House"], dto.Tags);
+    }
 }

@@ -32,7 +32,7 @@ public interface ILibraryTagWriter
     Task WriteTagsAsync(string path, SongMetadata song, AlbumIdentity albumIdentity, CancellationToken ct = default);
 }
 
-public class TagLibLibraryTagWriter(DiscogsGenreLookup? discogs = null) : ILibraryTagWriter
+public class TagLibLibraryTagWriter : ILibraryTagWriter
 {
     private const string VariousArtists = "Various Artists";
     private const string VariousArtistsMbid = "89ad4ac3-39f7-470e-963a-56509c546377";
@@ -43,6 +43,8 @@ public class TagLibLibraryTagWriter(DiscogsGenreLookup? discogs = null) : ILibra
     internal const string NeedsReviewGrouping = "Needs Review";
     internal const string NeedsReviewComment = "MusicHoarder: enrichment uncertain — needs review.";
 
+    private readonly DiscogsGenreLookup _discogs;
+
     static TagLibLibraryTagWriter()
     {
         // ID3v2.4 is required for real multi-value frames (v2.3 concatenates and loses them).
@@ -50,13 +52,19 @@ public class TagLibLibraryTagWriter(DiscogsGenreLookup? discogs = null) : ILibra
         TagLib.Id3v2.Tag.ForceDefaultVersion = true;
     }
 
+    public TagLibLibraryTagWriter(DiscogsGenreLookup discogs)
+    {
+        ArgumentNullException.ThrowIfNull(discogs);
+        _discogs = discogs;
+    }
+
     public async Task WriteTagsAsync(string path, SongMetadata song, AlbumIdentity albumIdentity, CancellationToken ct = default)
     {
         ct.ThrowIfCancellationRequested();
 
-        var release = discogs is not null && song.EnrichmentStatus == EnrichmentStatus.Matched
+        var release = song.EnrichmentStatus == EnrichmentStatus.Matched
             && !song.IsUnreleased && Guid.TryParse(albumIdentity.MusicBrainzReleaseId, out var mbid)
-            ? await discogs.FindAsync(mbid, ct) : null;
+            ? await _discogs.FindAsync(mbid, ct) : null;
         if (release is not null && !release.Matches(albumIdentity)) release = null;
 
         using var tagFile = OpenForTagging(path);
