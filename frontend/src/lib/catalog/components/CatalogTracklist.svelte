@@ -44,7 +44,7 @@
       <div class="flex items-center gap-2 md:items-baseline md:gap-3">
         {#if selectable && onToggleTrack}
           <label
-            class="relative grid size-11 shrink-0 place-items-center after:absolute after:inset-x-0 after:inset-y-0 pointer-coarse:after:-inset-1.5"
+            class="relative grid size-11 shrink-0 place-items-center pointer-coarse:after:absolute pointer-coarse:after:-inset-1.5 pointer-coarse:after:content-['']"
           >
             <input
               type="checkbox"
