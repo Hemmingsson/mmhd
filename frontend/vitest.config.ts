@@ -1,6 +1,9 @@
 import { svelte } from '@sveltejs/vite-plugin-svelte';
 import { defineConfig } from 'vitest/config';
 
+// Do not run the suite with `bun test` — Oxlint's RuleTester (`oxlint/plugins-dev`) throws under
+// Bun's runner (structured-clone / Node ≥22 expectation). CI and local green path: `bun run test`.
+//
 // Standalone config for server-side unit tests. We deliberately do NOT load the SvelteKit/Tailwind
 // plugin chain here: the units under test (e.g. src/lib/server/*) are plain Node modules, so a bare
 // node environment keeps the suite fast and free of browser/SSR machinery. `#lib` resolves through

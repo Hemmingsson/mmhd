@@ -4,7 +4,11 @@
   import { Input } from '#lib/components/ui/input/index.ts';
   import * as Table from '#lib/components/ui/table/index.js';
   import * as GroupedList from '#lib/components/ui/grouped-list/index.ts';
-  import type { BeforeAfterRow, EditableFieldKey, extraReviewFields } from '#lib/review-helpers.ts';
+  import {
+    type BeforeAfterRow,
+    type EditableFieldKey,
+    extraReviewFields
+  } from '#lib/review-helpers.ts';
   import { cn } from '#lib/utils.ts';
 
   type Props = {

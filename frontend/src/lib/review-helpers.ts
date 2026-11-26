@@ -5,7 +5,8 @@ import type {
   ReviewQueueSong,
   EnrichmentCandidate,
   EnrichmentDetail,
-  ProviderAttempt
+  ProviderAttempt,
+  ReleaseTagSuggestion
 } from '#lib/api-client.ts';
 
 export type ReviewReasonKey =
@@ -63,6 +64,9 @@ export function providerLabel(name: string | null | undefined): string {
 }
 
 export interface ReviewCandidate {
+  metadata?: EnrichmentCandidate;
+  coverLookup?: string;
+  coverUrl?: string | null;
   /** Stable key for keyed-each blocks. */
   key: string;
   source: string;
@@ -72,7 +76,12 @@ export interface ReviewCandidate {
   album: string;
   year: string;
   /** Fields applied to the metadata form when this candidate is picked. */
-  fields: { title: string; artist: string; album: string; year: string };
+  fields: {
+    title: string;
+    artist: string;
+    album: string;
+    year: string;
+  } & Partial<ReleaseTagSuggestion>;
 }
 
 /**
@@ -97,13 +106,26 @@ export function candidatesFromDetail(
       const year = c.year != null ? String(c.year) : '';
       return {
         key: `${a.provider}:${title}:${album}`,
+        metadata: c,
+        coverUrl: c.coverUrl,
+        coverLookup:
+          !c.coverUrl && ['AppleMusic', 'Deezer', 'SpotifyAPI', 'Discogs'].includes(a.provider)
+            ? `/api/mh/songs/${detail.id}/review-cover/${a.provider}`
+            : undefined,
         source: providerLabel(c.matchedBy ?? a.provider),
         score: c.matchConfidence ?? null,
         title,
         artist,
         album,
         year,
-        fields: { title, artist, album, year }
+        fields: {
+          title,
+          artist,
+          album,
+          year,
+          label: c.label ?? '',
+          catalogNumber: c.catalogNumber ?? ''
+        }
       } satisfies ReviewCandidate;
     })
     .sort((a, b) => (b.score ?? 0) - (a.score ?? 0));
@@ -772,4 +794,70 @@ export function buildOriginMatrix(detail: EnrichmentDetail | null | undefined): 
   });
 
   return { columns, rows };
+}
+
+const additionalTags = [
+  ['genre', 'Genres'],
+  ['tags', 'Tags'],
+  ['artists', 'Artist credits'],
+  ['artistSort', 'Artist sort'],
+  ['albumArtistSort', 'Album artist sort'],
+  ['composer', 'Composer'],
+  ['copyright', 'Copyright'],
+  ['releaseDate', 'Release date'],
+  ['originalReleaseDate', 'Original release date'],
+  ['releaseTypePrimary', 'Release type'],
+  ['releaseTypes', 'Release types'],
+  ['isCompilation', 'Compilation'],
+  ['discNumber', 'Disc number'],
+  ['totalDiscs', 'Total discs'],
+  ['totalTracks', 'Total tracks'],
+  ['upc', 'Barcode / UPC'],
+  ['isrc', 'ISRC'],
+  ['musicBrainzId', 'MusicBrainz recording ID'],
+  ['musicBrainzReleaseId', 'MusicBrainz release ID'],
+  ['musicBrainzReleaseGroupId', 'MusicBrainz release group ID'],
+  ['artistMusicBrainzIds', 'MusicBrainz artist IDs'],
+  ['albumArtistMusicBrainzId', 'MusicBrainz album artist ID'],
+  ['spotifyId', 'Spotify track ID'],
+  ['acoustIdTrackId', 'AcoustID track ID'],
+  ['discogsReleaseId', 'Discogs release ID'],
+  ['discogsMasterId', 'Discogs master ID'],
+  ['discogsArtistId', 'Discogs artist ID']
+] as const;
+
+export function extraReviewFields(
+  detail: EnrichmentDetail | null,
+  picked: string | undefined,
+  candidates: ReviewCandidate[]
+) {
+  if (!detail) return [];
+  const candidate = candidates.find((c) => c.key === picked);
+  function format(value: unknown): string {
+    if (Array.isArray(value)) return value.join(' · ');
+    if (typeof value === 'boolean') return value ? 'Yes' : 'No';
+    return value == null ? '' : String(value);
+  }
+  return additionalTags.flatMap(([key, label]) => {
+    const embedded = format(detail.source?.[key]);
+    const current = format(detail.current[key]);
+    const final = picked === 'embedded' && key !== 'tags' ? embedded : current;
+    const suggestion = format(candidate?.metadata?.[key]);
+    if (!embedded && !current && !suggestion && key !== 'genre') return [];
+    const change = detail.changeLog.find(
+      (c) => c.applied && c.field.toLowerCase() === key.toLowerCase()
+    );
+    const source =
+      final && picked === 'embedded' && key !== 'tags' ? 'Embedded tags' : change?.source;
+    return [
+      {
+        key,
+        label,
+        embedded,
+        final,
+        source,
+        suggestion: suggestion && suggestion !== final ? candidate?.source + ' · ' + suggestion : ''
+      }
+    ];
+  });
 }
