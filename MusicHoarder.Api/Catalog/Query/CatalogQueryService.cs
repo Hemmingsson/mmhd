@@ -24,8 +24,17 @@ public sealed class CatalogQueryService(MusicHoarderDbContext db, IConfiguration
         }
 
         var total = await q.CountAsync(ct);
+
+        // Owned-first so opening Catalog starts with artists the listener already has.
+        var ownedDiscogsIds = await db.Songs.AsNoTracking()
+            .Where(s => s.DeletedAtUtc == null && s.DiscogsArtistId != null)
+            .Select(s => s.DiscogsArtistId!.Value)
+            .Distinct()
+            .ToListAsync(ct);
+
         var page = await q
-            .OrderBy(a => a.NameKey).ThenBy(a => a.Id)
+            .OrderByDescending(a => ownedDiscogsIds.Contains(a.DiscogsId))
+            .ThenBy(a => a.NameKey).ThenBy(a => a.Id)
             .Skip((query.SafePage - 1) * query.SafePageSize)
             .Take(query.SafePageSize)
             .ToListAsync(ct);
@@ -39,6 +48,13 @@ public sealed class CatalogQueryService(MusicHoarderDbContext db, IConfiguration
             .Select(g => new { g.Key, Count = g.Count() })
             .ToDictionaryAsync(x => x.Key, x => x.Count, ct);
 
+        // Credit fallback for Listed stubs that have no discography rows yet.
+        var creditCounts = await db.CatalogCredits.AsNoTracking()
+            .Where(c => c.Kind == CatalogCreditKind.Main && discogsIds.Contains(c.ArtistDiscogsId))
+            .GroupBy(c => c.ArtistDiscogsId)
+            .Select(g => new { g.Key, Count = g.Select(c => c.ReleaseId).Distinct().Count() })
+            .ToDictionaryAsync(x => x.Key, x => x.Count, ct);
+
         var ownedByArtist = await db.Songs.AsNoTracking()
             .Where(s => s.DeletedAtUtc == null && s.DiscogsArtistId != null && discogsIds.Contains(s.DiscogsArtistId.Value))
             .GroupBy(s => s.DiscogsArtistId!.Value)
@@ -47,11 +63,19 @@ public sealed class CatalogQueryService(MusicHoarderDbContext db, IConfiguration
 
         var thumbs = await PrimaryThumbnailsAsync(CatalogEntityKind.Artist, artistIds, ct);
 
-        var items = page.Select(a => new CatalogArtistCardDto(
-            a.Id, a.DiscogsId, a.Name, CatalogDtoMapper.FetchStateName(a.FetchState),
-            thumbs.GetValueOrDefault(a.Id) ?? NullThumb(null),
-            releaseCounts.GetValueOrDefault(a.Id),
-            ownedByArtist.GetValueOrDefault(a.DiscogsId))).ToList();
+        var items = page.Select(a =>
+        {
+            var fromDiscography = releaseCounts.GetValueOrDefault(a.Id);
+            if (fromDiscography == 0 && a.DiscographyItemCount > 0)
+                fromDiscography = a.DiscographyItemCount;
+            if (fromDiscography == 0)
+                fromDiscography = creditCounts.GetValueOrDefault(a.DiscogsId);
+            return new CatalogArtistCardDto(
+                a.Id, a.DiscogsId, a.Name, CatalogDtoMapper.FetchStateName(a.FetchState),
+                thumbs.GetValueOrDefault(a.Id) ?? NullThumb(null),
+                fromDiscography,
+                ownedByArtist.GetValueOrDefault(a.DiscogsId));
+        }).ToList();
 
         return new CatalogPage<CatalogArtistCardDto>(items, total, query.SafePage, query.SafePageSize);
     }

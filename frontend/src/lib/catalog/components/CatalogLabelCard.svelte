@@ -34,7 +34,13 @@
   <span class="min-w-0 flex-1 self-center">
     <span class="text-headline block truncate md:text-sm md:font-semibold">{label.name}</span>
     <span class="text-muted-foreground text-subheadline block truncate md:text-xs">
-      {label.releaseCount} release{label.releaseCount === 1 ? '' : 's'}
+      {#if label.releaseCount > 0}
+        {label.releaseCount} release{label.releaseCount === 1 ? '' : 's'}
+      {:else if label.fetchState === 'Listed' || label.fetchState === 'listed'}
+        Open to load catalog
+      {:else}
+        0 releases
+      {/if}
     </span>
   </span>
 </a>

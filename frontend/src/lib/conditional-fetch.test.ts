@@ -134,6 +134,9 @@ describe('fetchAlbumsIfChanged', () => {
     await fetchAlbumsIfChanged({ builtOnly: false, merge: false }, 'W/"d1"');
     expect(fetchMock.mock.lastCall?.[0]).toBe('/api/mh/api/albums?builtOnly=false&merge=false');
     expect(sentHeaders()['if-none-match']).toBe('W/"d1"');
+
+    await fetchAlbumsIfChanged({ ownerIdentities: true }, null);
+    expect(fetchMock.mock.lastCall?.[0]).toBe('/api/mh/api/albums?ownerIdentities=true');
   });
 
   it('passes "unchanged" through for the cards it was asked about', async () => {

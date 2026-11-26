@@ -9,11 +9,20 @@
   };
   const { artist, href, class: className }: Props = $props();
 
-  const meta = $derived(
-    `${artist.releaseCount} release${artist.releaseCount === 1 ? '' : 's'}${
-      artist.ownedReleaseCount > 0 ? ` · ${artist.ownedReleaseCount} owned` : ''
-    }`
-  );
+  // Listed stubs have no discography rows yet — "0 releases" reads as empty, not "open to load".
+  const meta = $derived.by(() => {
+    const owned =
+      artist.ownedReleaseCount > 0 ? ` · ${artist.ownedReleaseCount} owned` : '';
+    if (artist.releaseCount > 0) {
+      return `${artist.releaseCount} release${artist.releaseCount === 1 ? '' : 's'}${owned}`;
+    }
+    if (artist.ownedReleaseCount > 0) {
+      return `${artist.ownedReleaseCount} owned · open for full catalog`;
+    }
+    const unloaded =
+      artist.fetchState === 'Listed' || artist.fetchState === 'listed';
+    return unloaded ? 'Open to load discography' : '0 releases';
+  });
 </script>
 
 <a
