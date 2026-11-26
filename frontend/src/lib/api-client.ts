@@ -140,7 +140,7 @@ export interface ApiSong {
   lrclibId?: string | null;
   /** Genres, ';'-joined multi-value (e.g. "Hip Hop; Rap"). */
   genre?: string | null;
-  /** Original provider terms, separate from canonical genres; absent on older servers. */
+  /** Original provider terms; omitted on owner `/songs` rows (loaded via `EnrichmentDetail.tags`), present on granted/shared rows. */
   tags?: string[];
   /** Full release date as an ISO string (YYYY-MM-DD or partial); {@link year} is the coarse form. */
   releaseDate?: string | null;
@@ -5197,6 +5197,8 @@ export interface EnrichmentDetail {
   id: number;
   /** The track's full Chromaprint fingerprint, when it has one. */
   fingerprint?: string | null;
+  /** Original provider terms (separate from canonical genres); omitted on owner `/songs` rows (loaded here), while granted/shared rows carry `tags`. */
+  tags?: string[];
   fileName: string;
   sourcePath: string;
   destinationPath?: string | null;

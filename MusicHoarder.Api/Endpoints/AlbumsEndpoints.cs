@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.Options;
 using MusicHoarder.Api.Auth;
 using MusicHoarder.Api.Auth.EndpointFilters;
@@ -138,40 +139,128 @@ public static class AlbumsEndpoints
         return Results.Ok(new { Count = albums.Count, Albums = albums });
     }
 
-    internal static async Task<IResult> PreviewSongTags(int id, MusicHoarderDbContext db, CancellationToken ct,
-        IOptions<MusicEnricherOptions> options, IAlbumIdentityReconciler reconciler)
+    private readonly record struct TagPreviewElectionCacheKey(Guid OwnerUserId);
+
+    private sealed record CachedAlbumElections(
+        string Stamp,
+        Dictionary<AlbumGroupKey, global::MusicHoarder.Api.Library.AlbumIdentity> Identities);
+
+    private static readonly MemoryCacheEntryOptions TagPreviewElectionCacheOptions = new()
+    {
+        SlidingExpiration = TimeSpan.FromMinutes(5),
+        AbsoluteExpirationRelativeToNow = TimeSpan.FromMinutes(15),
+    };
+
+    internal static async Task<IResult> PreviewSongTags(
+        int id,
+        MusicHoarderDbContext db,
+        CancellationToken ct,
+        IOptions<MusicEnricherOptions> options,
+        IAlbumIdentityReconciler reconciler,
+        IMemoryCache cache,
+        ILibraryChangeStamp changeStamp)
     {
         var song = await db.Songs.AsNoTracking().SingleOrDefaultAsync(s => s.Id == id && s.DeletedAtUtc == null, ct);
         if (song is null) return Results.NotFound();
 
-        var members = new List<SongMetadata>();
-        if (options.Value.EnableAlbumIdentityReconciliation && song.EnrichmentStatus == EnrichmentStatus.Matched && !song.IsUnreleased)
+        var key = AlbumGroupKey.For(song);
+        global::MusicHoarder.Api.Library.AlbumIdentity? identity = null;
+        if (key is not null
+            && options.Value.EnableAlbumIdentityReconciliation
+            && song.EnrichmentStatus == EnrichmentStatus.Matched
+            && !song.IsUnreleased)
         {
-            members = await LibraryBuilderService.ElectionMembers(db.Songs.AsNoTracking())
-                .Where(s => s.OwnerUserId == song.OwnerUserId)
-                .Select(s => new SongMetadata {
-                    Id = s.Id, OwnerUserId = s.OwnerUserId, SourcePath = "", FileName = "", Extension = "",
-                    LastModifiedUtc = default, IndexedAtUtc = default, FileSizeBytes = 0, Album = s.Album, Artist = s.Artist,
-                    AlbumArtist = s.AlbumArtist, Year = s.Year, DiscNumber = s.DiscNumber, TrackNumber = s.TrackNumber,
-                    IsCompilation = s.IsCompilation, TotalDiscs = s.TotalDiscs, ReleaseTypePrimary = s.ReleaseTypePrimary,
-                    ReleaseTypes = s.ReleaseTypes, MusicBrainzReleaseId = s.MusicBrainzReleaseId,
-                    MusicBrainzReleaseGroupId = s.MusicBrainzReleaseGroupId, AlbumArtistMusicBrainzId = s.AlbumArtistMusicBrainzId
-                }).ToListAsync(ct);
+            var stamp = await changeStamp.ComputeAsync(ct);
+            if (!string.IsNullOrEmpty(stamp))
+            {
+                // One bounded cache slot per owner, replaced whenever the library change stamp moves.
+                var cacheKey = new TagPreviewElectionCacheKey(song.OwnerUserId);
+                if (!cache.TryGetValue(cacheKey, out CachedAlbumElections? cached)
+                    || cached is null
+                    || !string.Equals(cached.Stamp, stamp, StringComparison.Ordinal))
+                {
+                    var elections = await BuildOwnerElectionMapAsync(db, song.OwnerUserId, reconciler, ct);
+                    cached = new CachedAlbumElections(stamp, elections);
+                    cache.Set(cacheKey, cached, TagPreviewElectionCacheOptions);
+                }
+
+                cached.Identities.TryGetValue(key, out identity);
+            }
+            else
+            {
+                // No change stamp available (e.g. non-Npgsql test provider) — compute directly for this
+                // logical album without caching so mutations stay visible.
+                var members = await LoadOwnerElectionMembersAsync(db, song.OwnerUserId, ct);
+                var group = members.Where(m => AlbumGroupKey.For(m) == key).ToList();
+                if (group.Count > 0)
+                    identity = reconciler.Reconcile(group);
+            }
         }
 
-        WrittenTagSet Preview()
-        {
-            var key = AlbumGroupKey.For(song);
-            var group = key == null ? [] : members.Where(m => AlbumGroupKey.For(m) == key).ToList();
-            var identity = group.Count > 0
-                ? reconciler.Reconcile(group)
-                : global::MusicHoarder.Api.Library.AlbumIdentity.FromSong(song);
-            return WrittenTagSet.From(song, identity);
-        }
-
-        var tags = Preview();
+        var tags = WrittenTagSet.From(
+            song,
+            identity ?? global::MusicHoarder.Api.Library.AlbumIdentity.FromSong(song));
         return Results.Ok(new { Legacy = tags, Projected = tags, Differences = Array.Empty<string>() });
     }
+
+    private static async Task<Dictionary<AlbumGroupKey, global::MusicHoarder.Api.Library.AlbumIdentity>> BuildOwnerElectionMapAsync(
+        MusicHoarderDbContext db, Guid ownerUserId, IAlbumIdentityReconciler reconciler, CancellationToken ct)
+    {
+        var members = await LoadOwnerElectionMembersAsync(db, ownerUserId, ct);
+        var albumKeyCache = new Dictionary<string, string>(StringComparer.Ordinal);
+        var artistKeyCache = new Dictionary<string, string>(StringComparer.Ordinal);
+        var grouped = new Dictionary<AlbumGroupKey, List<SongMetadata>>();
+
+        foreach (var member in members)
+        {
+            var groupKey = AlbumGroupKey.ForCached(member, albumKeyCache, artistKeyCache);
+            if (groupKey is null) continue;
+            if (!grouped.TryGetValue(groupKey, out var list))
+            {
+                list = [];
+                grouped[groupKey] = list;
+            }
+            list.Add(member);
+        }
+
+        var map = new Dictionary<AlbumGroupKey, global::MusicHoarder.Api.Library.AlbumIdentity>(grouped.Count);
+        foreach (var (groupKey, groupMembers) in grouped)
+        {
+            map[groupKey] = reconciler.Reconcile(groupMembers);
+        }
+
+        return map;
+    }
+
+    private static Task<List<SongMetadata>> LoadOwnerElectionMembersAsync(
+        MusicHoarderDbContext db, Guid ownerUserId, CancellationToken ct) =>
+        LibraryBuilderService.ElectionMembers(db.Songs.AsNoTracking())
+            .Where(s => s.OwnerUserId == ownerUserId)
+            .Select(s => new SongMetadata
+            {
+                Id = s.Id,
+                OwnerUserId = s.OwnerUserId,
+                SourcePath = "",
+                FileName = "",
+                Extension = "",
+                LastModifiedUtc = default,
+                IndexedAtUtc = default,
+                FileSizeBytes = 0,
+                Album = s.Album,
+                Artist = s.Artist,
+                AlbumArtist = s.AlbumArtist,
+                Year = s.Year,
+                DiscNumber = s.DiscNumber,
+                TrackNumber = s.TrackNumber,
+                IsCompilation = s.IsCompilation,
+                TotalDiscs = s.TotalDiscs,
+                ReleaseTypePrimary = s.ReleaseTypePrimary,
+                ReleaseTypes = s.ReleaseTypes,
+                MusicBrainzReleaseId = s.MusicBrainzReleaseId,
+                MusicBrainzReleaseGroupId = s.MusicBrainzReleaseGroupId,
+                AlbumArtistMusicBrainzId = s.AlbumArtistMusicBrainzId,
+            })
+            .ToListAsync(ct);
 
     /// <summary>
     /// The caller's own rows, ordered exactly as <c>GET /songs</c> orders them. That is part of the

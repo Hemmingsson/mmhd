@@ -1,6 +1,8 @@
+using System.Collections.Concurrent;
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
+using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
@@ -134,54 +136,76 @@ public class EnrichmentOrchestratorTests
     }
 
     [Fact]
-    public async Task ProcessSong_DiscogsBusyWithAnotherSong_SkipsDiscogsInsteadOfWaiting()
+    public async Task ProcessSong_DiscogsBusyWithAnotherSong_WaitsInsteadOfFloodingRetrySweep()
     {
-        // Discogs is a slow, supporting source: a song must never queue behind another song's Discogs
-        // lookup. It is deferred as a rate-limited attempt the retry sweep picks up later.
-        await using var db = CreateDb();
-        var first = AddPendingSong(db, artist: "Daft Punk", title: "One More Time");
-        var second = AddPendingSong(db, artist: "Daft Punk", title: "Aerodynamic");
-        await db.SaveChangesAsync();
+        var dbName = Guid.NewGuid().ToString("N");
+        var dbRoot = new InMemoryDatabaseRoot();
+        MusicHoarderDbContext CreateScopedDb() => CreateDb(dbName, dbRoot);
 
-        var acoustIdCalls = new List<int>();
+        int firstId;
+        int secondId;
+        await using (var seedDb = CreateScopedDb())
+        {
+            var first = AddPendingSong(seedDb, artist: "Daft Punk", title: "One More Time");
+            var second = AddPendingSong(seedDb, artist: "Daft Punk", title: "Aerodynamic");
+            await seedDb.SaveChangesAsync();
+            firstId = first.Id;
+            secondId = second.Id;
+        }
+
+        var acoustIdCalls = new ConcurrentQueue<int>();
+        var secondAcoustIdDone = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var acoustId = new StubEnrichmentProvider("AcoustID", 100, canHandle: _ => true,
             enrich: s =>
             {
-                acoustIdCalls.Add(s.Id);
+                acoustIdCalls.Enqueue(s.Id);
+                if (s.Id == secondId)
+                    secondAcoustIdDone.TrySetResult();
                 return Task.FromResult<ProviderOutcome>(new ProviderMatched(new EnrichmentProviderResult(
                     "Daft Punk", "Daft Punk", s.Title!, null, null, $"mb-{s.Id}", null, null, $"acoust-{s.Id}", null,
                     "AcoustID", 0.95, [], EnrichmentStatus.Matched)));
             });
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var discogsCalls = new List<int>();
+        var discogsCalls = new ConcurrentQueue<int>();
         var discogs = new StubEnrichmentProvider("Discogs", 900, canHandle: _ => true,
             enrich: async s =>
             {
-                discogsCalls.Add(s.Id);
-                entered.TrySetResult();
-                await release.Task;
+                discogsCalls.Enqueue(s.Id);
+                if (s.Id == firstId)
+                {
+                    entered.TrySetResult();
+                    await release.Task;
+                }
                 return new ProviderNoMatch();
             });
-        var orchestrator = CreateOrchestratorWithProviders(db, [acoustId, discogs]);
+        var orchestrator = CreateOrchestratorWithProviders(CreateScopedDb, [acoustId, discogs]);
 
-        var firstRun = orchestrator.ProcessSongAsync(first.Id);
+        var firstRun = orchestrator.ProcessSongAsync(firstId);
         await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
 
-        var outcome = await orchestrator.ProcessSongAsync(second.Id).WaitAsync(TimeSpan.FromSeconds(5));
-
-        Assert.Equal(EnrichmentOutcome.Matched, outcome);
-        Assert.Equal([first.Id], discogsCalls);
-        Assert.Contains(second.Id, acoustIdCalls);
-        var deferred = second.ProviderAttempts.Single(a => a.Provider == EnrichmentProvider.Discogs);
-        Assert.Equal(ProviderAttemptStatus.RateLimited, deferred.Status);
-        Assert.True(deferred.RetryAfterUtc > DateTime.UtcNow);
+        var secondRun = orchestrator.ProcessSongAsync(secondId);
+        await secondAcoustIdDone.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        // secondRun has finished AcoustID and is queued behind firstRun on Discogs, not running concurrently or deferring.
+        Assert.False(secondRun.IsCompleted);
+        Assert.Equal([firstId], discogsCalls.ToArray());
 
         release.SetResult();
         await firstRun.WaitAsync(TimeSpan.FromSeconds(5));
-        Assert.Equal(
-            ProviderAttemptStatus.NoMatch,
-            first.ProviderAttempts.Single(a => a.Provider == EnrichmentProvider.Discogs).Status);
+        var outcome = await secondRun.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.Equal(EnrichmentOutcome.Matched, outcome);
+        Assert.Equal([firstId, secondId], discogsCalls.ToArray());
+        Assert.Contains(secondId, acoustIdCalls);
+
+        await using var verifyDb = CreateScopedDb();
+        var updatedSecond = await verifyDb.Songs
+            .Include(s => s.ProviderAttempts)
+            .SingleAsync(s => s.Id == secondId);
+        Assert.Contains(updatedSecond.ProviderAttempts, a =>
+            a.Provider == EnrichmentProvider.Discogs && a.Status == ProviderAttemptStatus.NoMatch);
+        Assert.DoesNotContain(updatedSecond.ProviderAttempts, a =>
+            a.Provider == EnrichmentProvider.Discogs && a.Status == ProviderAttemptStatus.RateLimited);
     }
 
     [Fact]
@@ -2188,10 +2212,13 @@ public class EnrichmentOrchestratorTests
         return song;
     }
 
-    private static MusicHoarderDbContext CreateDb()
+    private static MusicHoarderDbContext CreateDb() =>
+        CreateDb(Guid.NewGuid().ToString("N"), new InMemoryDatabaseRoot());
+
+    private static MusicHoarderDbContext CreateDb(string dbName, InMemoryDatabaseRoot root)
     {
         var options = new DbContextOptionsBuilder<MusicHoarderDbContext>()
-            .UseInMemoryDatabase(Guid.NewGuid().ToString("N"))
+            .UseInMemoryDatabase(dbName, root)
             .Options;
         return new MusicHoarderDbContext(options);
     }
@@ -2241,10 +2268,27 @@ public class EnrichmentOrchestratorTests
         IEnrichmentProvider[] providerList,
         IOptions<MusicEnricherOptions>? opts = null,
         ILrcLibService? lrcLibService = null,
+        IGeniusLyricsService? geniusService = null) =>
+        CreateOrchestratorWithProviders(
+            new OrchestratorScopeFactory(db), providerList, opts, lrcLibService, geniusService);
+
+    private static EnrichmentOrchestrator CreateOrchestratorWithProviders(
+        Func<MusicHoarderDbContext> createDb,
+        IEnrichmentProvider[] providerList,
+        IOptions<MusicEnricherOptions>? opts = null,
+        ILrcLibService? lrcLibService = null,
+        IGeniusLyricsService? geniusService = null) =>
+        CreateOrchestratorWithProviders(
+            new OrchestratorScopeFactory(createDb), providerList, opts, lrcLibService, geniusService);
+
+    private static EnrichmentOrchestrator CreateOrchestratorWithProviders(
+        IServiceScopeFactory scopeFactory,
+        IEnrichmentProvider[] providerList,
+        IOptions<MusicEnricherOptions>? opts = null,
+        ILrcLibService? lrcLibService = null,
         IGeniusLyricsService? geniusService = null)
     {
         opts ??= CreateOptions();
-        var scopeFactory = new OrchestratorScopeFactory(db);
 
         return new EnrichmentOrchestrator(
             scopeFactory,
@@ -2310,17 +2354,34 @@ public class EnrichmentOrchestratorTests
             => enrich(song);
     }
 
-    private sealed class OrchestratorScopeFactory(
-        MusicHoarderDbContext db) : IServiceScopeFactory
+    private sealed class OrchestratorScopeFactory : IServiceScopeFactory
     {
-        public IServiceScope CreateScope() =>
-            new SimpleScope(new SimpleServiceProvider(db));
+        private readonly Func<MusicHoarderDbContext> _createDb;
+        private readonly bool _disposePerScope;
+
+        public OrchestratorScopeFactory(MusicHoarderDbContext db)
+        {
+            _createDb = () => db;
+            _disposePerScope = false;
+        }
+
+        public OrchestratorScopeFactory(Func<MusicHoarderDbContext> createDb)
+        {
+            _createDb = createDb;
+            _disposePerScope = true;
+        }
+
+        public IServiceScope CreateScope()
+        {
+            var db = _createDb();
+            return new SimpleScope(new SimpleServiceProvider(db), _disposePerScope ? db : null);
+        }
     }
 
-    private sealed class SimpleScope(IServiceProvider provider) : IServiceScope
+    private sealed class SimpleScope(IServiceProvider provider, IDisposable? owned) : IServiceScope
     {
         public IServiceProvider ServiceProvider { get; } = provider;
-        public void Dispose() { }
+        public void Dispose() => owned?.Dispose();
     }
 
     private sealed class SimpleServiceProvider(

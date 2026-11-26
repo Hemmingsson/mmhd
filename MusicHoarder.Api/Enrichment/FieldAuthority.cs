@@ -8,7 +8,8 @@ namespace MusicHoarder.Api.Enrichment;
 /// (AcoustID, MusicBrainz, Spotify, Deezer, Apple Music, the trackers) decide the identity and every
 /// field they always did. A <i>supporting</i> provider (Discogs) never votes: its candidate is set
 /// aside, and when its release names the same album as the winner it overlays the catalog fields it is
-/// the authority on. It is never a dissenter, never a quorum member and never something to wait on.
+/// the authority on. It is never a dissenter or a quorum member; enrichment still queues on its
+/// semaphore so the shared Discogs client is not drowned in deferred retry-sweep rows.
 /// </summary>
 public static class FieldAuthority
 {

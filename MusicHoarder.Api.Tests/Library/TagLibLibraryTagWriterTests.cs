@@ -1,5 +1,12 @@
+using System.Net;
+using System.Text;
+using System.Text.Json;
 using Microsoft.Extensions.Caching.Memory;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
+using MusicHoarder.Api.Composition;
+using MusicHoarder.Api.Enrichment;
 using MusicHoarder.Api.Library;
 using MusicHoarder.Api.Persistence;
 
@@ -15,6 +22,95 @@ public class TagLibLibraryTagWriterTests : IDisposable
         Path.Combine(AppContext.BaseDirectory, "Fixtures");
 
     private readonly List<string> tempFiles = [];
+
+    [Fact]
+    public void Constructor_NullDiscogsLookup_ThrowsArgumentNullException()
+    {
+        Assert.Throws<ArgumentNullException>(() => new TagLibLibraryTagWriter(null!));
+    }
+
+    [Fact]
+    public void DiRegistration_ResolvesTagLibLibraryTagWriter_WithDiscogsGenreLookup()
+    {
+        var config = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["MusicEnricher:SourceDirectory"] = "/source",
+                ["MusicEnricher:DestinationDirectory"] = "/dest",
+            })
+            .Build();
+        var services = new ServiceCollection();
+        services.AddSingleton<IConfiguration>(config);
+        services.AddLogging();
+        services.AddMusicHoarderServices();
+
+        using var provider = services.BuildServiceProvider();
+        using var scope = provider.CreateScope();
+
+        var writer = scope.ServiceProvider.GetRequiredService<ILibraryTagWriter>();
+        var lookup = scope.ServiceProvider.GetRequiredService<DiscogsGenreLookup>();
+
+        Assert.IsType<TagLibLibraryTagWriter>(writer);
+        Assert.NotNull(lookup);
+    }
+
+    [Fact]
+    public async Task DiscogsMatch_TwoTracksSameAlbumMbid_HitsLookupAndHttpOnce()
+    {
+        var path1 = CopyFixture("silence.flac");
+        var path2 = CopyFixture("silence.flac");
+        var mbid = Guid.NewGuid();
+        var track1 = BasicSong();
+        track1.Title = "Track 1";
+        track1.TrackNumber = 1;
+        track1.Genre = "Electronic";
+        track1.EnrichmentStatus = EnrichmentStatus.Matched;
+        track1.MusicBrainzReleaseId = mbid.ToString();
+
+        var track2 = BasicSong();
+        track2.Title = "Track 2";
+        track2.TrackNumber = 2;
+        track2.Genre = "Electronic";
+        track2.EnrichmentStatus = EnrichmentStatus.Matched;
+        track2.MusicBrainzReleaseId = mbid.ToString();
+
+        var mb = new StubMusicBrainz { DiscogsId = "777" };
+        var httpCalls = 0;
+        var payload = JsonSerializer.Serialize(new
+        {
+            id = 777L,
+            title = track1.Album,
+            artists = new[] { new { name = track1.AlbumArtist } },
+            genres = new[] { "Electronic" },
+            styles = new[] { "Dub Techno" },
+            formats = Array.Empty<object>(),
+        });
+        using var cache = new MemoryCache(new MemoryCacheOptions());
+        var lookup = new DiscogsGenreLookup(
+            mb,
+            new HttpClient(new CountingJsonHandler(payload, () => httpCalls++))
+            {
+                BaseAddress = new Uri("https://api.discogs.com/"),
+            },
+            cache,
+            NullLogger<DiscogsGenreLookup>.Instance,
+            TimeProvider.System);
+        var writer = new TagLibLibraryTagWriter(lookup);
+
+        await writer.WriteTagsAsync(path1, track1, Identity(track1));
+        await writer.WriteTagsAsync(path2, track2, Identity(track2));
+
+        Assert.Equal(1, mb.Calls);
+        Assert.Equal(1, httpCalls);
+        foreach (var path in new[] { path1, path2 })
+        {
+            using var file = TagLib.File.Create(path);
+            var xiph = (TagLib.Ogg.XiphComment)file.GetTag(TagLib.TagTypes.Xiph);
+            Assert.Equal(["777"], xiph.GetField("DISCOGS_RELEASE_ID"));
+            Assert.Equal(["Dub Techno"], xiph.GetField("DISCOGS_ALBUM_STYLE"));
+            Assert.Equal(["Electronic", "Dub Techno"], file.Tag.Genres);
+        }
+    }
 
     [Fact]
     public async Task DiscogsMatch_WritesIdsAndMergesGenresIntoFileOnly()
@@ -115,8 +211,8 @@ public class TagLibLibraryTagWriterTests : IDisposable
             seed.Save();
         }
 
-        // No Discogs lookup — release stays null, so the writer must clear the stale fields.
-        await new TagLibLibraryTagWriter().WriteTagsAsync(path, song, Identity(song));
+        // Cached null release — the writer must clear the stale fields.
+        await new TagLibLibraryTagWriter(CachedLookup(mbid, null)).WriteTagsAsync(path, song, Identity(song));
 
         using var file = TagLib.File.Create(path);
         var xiph = (TagLib.Ogg.XiphComment)file.GetTag(TagLib.TagTypes.Xiph);
@@ -125,19 +221,64 @@ public class TagLibLibraryTagWriterTests : IDisposable
         Assert.Empty(xiph.GetField("DISCOGS_ALBUM_STYLE"));
     }
 
-    private static DiscogsGenreLookup CachedLookup(Guid mbid, DiscogsReleaseForTags release)
+    private sealed class StubMusicBrainz : IMusicBrainzWebService
+    {
+        public string? DiscogsId { get; set; }
+        public int Calls { get; private set; }
+
+        public Task<string?> DiscogsReleaseIdAsync(Guid release, CancellationToken ct)
+        {
+            Calls++;
+            return Task.FromResult(DiscogsId);
+        }
+
+        public Task<MusicBrainzRecording?> LookupByRecordingIdAsync(string mbid, CancellationToken ct = default)
+            => Task.FromResult<MusicBrainzRecording?>(null);
+        public Task<MusicBrainzRecording?> LookupByIsrcAsync(string isrc, CancellationToken ct = default)
+            => Task.FromResult<MusicBrainzRecording?>(null);
+        public Task<IReadOnlyList<MusicBrainzRecording>> SearchAsync(
+            string artist, string title, int limit, string? album = null, CancellationToken ct = default)
+            => Task.FromResult<IReadOnlyList<MusicBrainzRecording>>([]);
+        public Task<IReadOnlyList<MusicBrainzRecording>> SearchFreeTextAsync(
+            string query, int limit, CancellationToken ct = default)
+            => Task.FromResult<IReadOnlyList<MusicBrainzRecording>>([]);
+        public Task<MusicBrainzRelease?> LookupReleaseAsync(string releaseId, CancellationToken ct = default)
+            => Task.FromResult<MusicBrainzRelease?>(null);
+        public Task<IReadOnlyList<MusicBrainzReleaseSearchResult>> SearchReleasesAsync(
+            string artist, string album, int limit, CancellationToken ct = default)
+            => Task.FromResult<IReadOnlyList<MusicBrainzReleaseSearchResult>>([]);
+    }
+
+    private sealed class CountingJsonHandler(string json, Action onSend) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            onSend();
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(json, Encoding.UTF8, "application/json"),
+            });
+        }
+    }
+
+    private static DiscogsGenreLookup CachedLookup(Guid mbid, DiscogsReleaseForTags? release)
     {
         var cache = new MemoryCache(new MemoryCacheOptions());
         cache.Set($"discogs-release:{mbid:D}", new DiscogsGenreLookup.CacheEntry(release));
         return new DiscogsGenreLookup(null!, null!, cache, NullLogger<DiscogsGenreLookup>.Instance, TimeProvider.System);
     }
 
+    private static TagLibLibraryTagWriter WriterWithoutDiscogs() =>
+        new(new DiscogsGenreLookup(null!, null!, new MemoryCache(new MemoryCacheOptions()),
+            NullLogger<DiscogsGenreLookup>.Instance, TimeProvider.System));
+
     [Fact]
     public async Task WriteTags_Mp3_ForcesId3v24()
     {
         var path = CopyFixture("silence.mp3");
         var song = BasicSong();
-        await new TagLibLibraryTagWriter().WriteTagsAsync(path, song, Identity(song));
+        await WriterWithoutDiscogs().WriteTagsAsync(path, song, Identity(song));
 
         using var file = TagLib.File.Create(path);
         var id3 = (TagLib.Id3v2.Tag)file.GetTag(TagLib.TagTypes.Id3v2);
@@ -153,7 +294,7 @@ public class TagLibLibraryTagWriterTests : IDisposable
         song.Artists = "Alice; Bob";
         song.AlbumArtist = "Alice";
 
-        await new TagLibLibraryTagWriter().WriteTagsAsync(path, song, Identity(song));
+        await WriterWithoutDiscogs().WriteTagsAsync(path, song, Identity(song));
 
         using var file = TagLib.File.Create(path);
         var id3 = (TagLib.Id3v2.Tag)file.GetTag(TagLib.TagTypes.Id3v2);
@@ -179,7 +320,7 @@ public class TagLibLibraryTagWriterTests : IDisposable
         song.Artist = "21 Savage, Travis Scott & Metro Boomin";
         song.Artists = null;
 
-        await new TagLibLibraryTagWriter().WriteTagsAsync(path, song, Identity(song));
+        await WriterWithoutDiscogs().WriteTagsAsync(path, song, Identity(song));
 
         using var file = TagLib.File.Create(path);
         var id3 = (TagLib.Id3v2.Tag)file.GetTag(TagLib.TagTypes.Id3v2);
@@ -199,7 +340,7 @@ public class TagLibLibraryTagWriterTests : IDisposable
         song.Artist = "Alice; Bob; Carol";
         song.Artists = null;
 
-        await new TagLibLibraryTagWriter().WriteTagsAsync(path, song, Identity(song));
+        await WriterWithoutDiscogs().WriteTagsAsync(path, song, Identity(song));
 
         using var file = TagLib.File.Create(path);
         var id3 = (TagLib.Id3v2.Tag)file.GetTag(TagLib.TagTypes.Id3v2);
@@ -218,7 +359,7 @@ public class TagLibLibraryTagWriterTests : IDisposable
         song.Artists = "Alice; Bob";
         song.ArtistMusicBrainzIds = "mbid-a; mbid-b";
 
-        await new TagLibLibraryTagWriter().WriteTagsAsync(path, song, Identity(song));
+        await WriterWithoutDiscogs().WriteTagsAsync(path, song, Identity(song));
 
         using var file = TagLib.File.Create(path);
         var id3 = (TagLib.Id3v2.Tag)file.GetTag(TagLib.TagTypes.Id3v2);
@@ -235,7 +376,7 @@ public class TagLibLibraryTagWriterTests : IDisposable
         song.Artists = "Alice; Bob";
         song.ArtistMusicBrainzIds = "mbid-a; mbid-b";
 
-        await new TagLibLibraryTagWriter().WriteTagsAsync(path, song, Identity(song));
+        await WriterWithoutDiscogs().WriteTagsAsync(path, song, Identity(song));
 
         using var file = TagLib.File.Create(path);
         var xiph = (TagLib.Ogg.XiphComment)file.GetTag(TagLib.TagTypes.Xiph);
@@ -252,7 +393,7 @@ public class TagLibLibraryTagWriterTests : IDisposable
         song.Artists = "Alice; Bob";
         song.ArtistMusicBrainzIds = "mbid-a; mbid-b; mbid-c";
 
-        await new TagLibLibraryTagWriter().WriteTagsAsync(path, song, Identity(song));
+        await WriterWithoutDiscogs().WriteTagsAsync(path, song, Identity(song));
 
         using var file = TagLib.File.Create(path);
         var id3 = (TagLib.Id3v2.Tag)file.GetTag(TagLib.TagTypes.Id3v2);
@@ -271,7 +412,7 @@ public class TagLibLibraryTagWriterTests : IDisposable
         song.MusicBrainzReleaseGroupId = "rg-333";
         song.AlbumArtistMusicBrainzId = "aa-444";
 
-        await new TagLibLibraryTagWriter().WriteTagsAsync(path, song, Identity(song));
+        await WriterWithoutDiscogs().WriteTagsAsync(path, song, Identity(song));
 
         using var file = TagLib.File.Create(path);
         var tag = file.Tag;
@@ -291,7 +432,7 @@ public class TagLibLibraryTagWriterTests : IDisposable
         song.AlbumArtist = "Some Performer";
         song.IsCompilation = true;
 
-        await new TagLibLibraryTagWriter().WriteTagsAsync(path, song, Identity(song));
+        await WriterWithoutDiscogs().WriteTagsAsync(path, song, Identity(song));
 
         using var file = TagLib.File.Create(path);
         var id3 = (TagLib.Id3v2.Tag)file.GetTag(TagLib.TagTypes.Id3v2);
@@ -314,7 +455,7 @@ public class TagLibLibraryTagWriterTests : IDisposable
         song.DiscNumber = 2;
         song.TotalDiscs = 2;
 
-        await new TagLibLibraryTagWriter().WriteTagsAsync(path, song, Identity(song));
+        await WriterWithoutDiscogs().WriteTagsAsync(path, song, Identity(song));
 
         using var file = TagLib.File.Create(path);
         Assert.Equal(5u, file.Tag.Track);
@@ -334,7 +475,7 @@ public class TagLibLibraryTagWriterTests : IDisposable
         song.SyncedLyrics = "[00:01.00] first line";
         song.PlainLyrics = "first line";
 
-        await new TagLibLibraryTagWriter().WriteTagsAsync(path, song, Identity(song));
+        await WriterWithoutDiscogs().WriteTagsAsync(path, song, Identity(song));
 
         using var file = TagLib.File.Create(path);
         Assert.Equal("[00:01.00] first line", file.Tag.Lyrics);
@@ -347,7 +488,7 @@ public class TagLibLibraryTagWriterTests : IDisposable
         var song = BasicSong();
         song.PlainLyrics = "just the plain text";
 
-        await new TagLibLibraryTagWriter().WriteTagsAsync(path, song, Identity(song));
+        await WriterWithoutDiscogs().WriteTagsAsync(path, song, Identity(song));
 
         using var file = TagLib.File.Create(path);
         Assert.Equal("just the plain text", file.Tag.Lyrics);
@@ -361,7 +502,7 @@ public class TagLibLibraryTagWriterTests : IDisposable
         song.Artists = "Alice; Bob";
         song.ReleaseTypes = "album; compilation";
 
-        await new TagLibLibraryTagWriter().WriteTagsAsync(path, song, Identity(song));
+        await WriterWithoutDiscogs().WriteTagsAsync(path, song, Identity(song));
 
         using var file = TagLib.File.Create(path);
         var xiph = (TagLib.Ogg.XiphComment)file.GetTag(TagLib.TagTypes.Xiph);
@@ -386,12 +527,12 @@ public class TagLibLibraryTagWriterTests : IDisposable
         song.ReleaseDate = "2019-03-15";
         song.OriginalReleaseDate = "2018";
 
-        await new TagLibLibraryTagWriter().WriteTagsAsync(path, song, Identity(song));
+        await WriterWithoutDiscogs().WriteTagsAsync(path, song, Identity(song));
 
         using var file = TagLib.File.Create(path);
         var xiph = (TagLib.Ogg.XiphComment)file.GetTag(TagLib.TagTypes.Xiph);
 
-        Assert.Empty(file.Tag.Genres);
+        Assert.Equal(["Hip Hop"], file.Tag.Genres); // "Rap" aliases to "Hip Hop" in discogs-taxonomy.json and deduplicates
         Assert.Equal(["J. Doe"], file.Tag.Composers);
         Assert.Equal("© 2019 Def Jam", file.Tag.Copyright);
         Assert.Equal(["Def Jam"], xiph.GetField("LABEL"));
@@ -423,7 +564,7 @@ public class TagLibLibraryTagWriterTests : IDisposable
             seed.Save();
         }
 
-        await new TagLibLibraryTagWriter().WriteTagsAsync(path, BasicSong(), Identity(BasicSong()));
+        await WriterWithoutDiscogs().WriteTagsAsync(path, BasicSong(), Identity(BasicSong()));
 
         using var file = TagLib.File.Create(path);
         var picture = Assert.Single(file.Tag.Pictures);
@@ -434,7 +575,7 @@ public class TagLibLibraryTagWriterTests : IDisposable
     public async Task WriteTags_Flac_DoesNotCreateId3Tag()
     {
         var path = CopyFixture("silence.flac");
-        await new TagLibLibraryTagWriter().WriteTagsAsync(path, BasicSong(), Identity(BasicSong()));
+        await WriterWithoutDiscogs().WriteTagsAsync(path, BasicSong(), Identity(BasicSong()));
 
         using var file = TagLib.File.Create(path);
         // ID3-on-FLAC is non-spec and breaks some players; we must never create one.
@@ -472,7 +613,7 @@ public class TagLibLibraryTagWriterTests : IDisposable
             MusicBrainzReleaseGroupId: "rg-album",
             AlbumArtistMusicBrainzId: "aa-album");
 
-        await new TagLibLibraryTagWriter().WriteTagsAsync(path, song, identity);
+        await WriterWithoutDiscogs().WriteTagsAsync(path, song, identity);
 
         using var file = TagLib.File.Create(path);
         var tag = file.Tag;
@@ -502,7 +643,7 @@ public class TagLibLibraryTagWriterTests : IDisposable
 
         var identity = AlbumIdentity.FromSong(song) with { IsCompilation = true };
 
-        await new TagLibLibraryTagWriter().WriteTagsAsync(path, song, identity);
+        await WriterWithoutDiscogs().WriteTagsAsync(path, song, identity);
 
         using var file = TagLib.File.Create(path);
         var id3 = (TagLib.Id3v2.Tag)file.GetTag(TagLib.TagTypes.Id3v2);
@@ -520,7 +661,7 @@ public class TagLibLibraryTagWriterTests : IDisposable
         song.Extension = ".m4a";
         song.Artists = "Alice; Bob";
 
-        await new TagLibLibraryTagWriter().WriteTagsAsync(path, song, Identity(song));
+        await WriterWithoutDiscogs().WriteTagsAsync(path, song, Identity(song));
 
         using var file = TagLib.File.Create(path);
         var apple = (TagLib.Mpeg4.AppleTag)file.GetTag(TagLib.TagTypes.Apple);
@@ -534,7 +675,7 @@ public class TagLibLibraryTagWriterTests : IDisposable
         // ARTISTS dash atom already exists, so re-tagging an M4A with an empty artists[] (a combined
         // display credit with no discrete list) threw IndexOutOfRangeException and aborted the build.
         var path = CopyFixture("silence.m4a");
-        var writer = new TagLibLibraryTagWriter();
+        var writer = WriterWithoutDiscogs();
 
         var first = BasicSong();
         first.Extension = ".m4a";
@@ -564,7 +705,7 @@ public class TagLibLibraryTagWriterTests : IDisposable
         var song = BasicSong();
         song.Extension = ".opus";
 
-        await new TagLibLibraryTagWriter().WriteTagsAsync(path, song, Identity(song));
+        await WriterWithoutDiscogs().WriteTagsAsync(path, song, Identity(song));
 
         using var file = TagLib.File.Create(path);
         Assert.Equal("A Title", file.Tag.Title);
@@ -585,7 +726,7 @@ public class TagLibLibraryTagWriterTests : IDisposable
         song.Extension = ".opus";
 
         var ex = await Assert.ThrowsAsync<UnreadableAudioFileException>(
-            () => new TagLibLibraryTagWriter().WriteTagsAsync(path, song, Identity(song)));
+            () => WriterWithoutDiscogs().WriteTagsAsync(path, song, Identity(song)));
 
         Assert.Equal(path, ex.Path);
         Assert.Contains("Not a readable audio file", ex.Message, StringComparison.Ordinal);

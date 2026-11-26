@@ -39,7 +39,7 @@ public class SongsListContractTests
         "AcquiredAtUtc", "DeletedAtUtc",
         // What a row shows, groups and sorts by.
         "Artist", "Artists", "AlbumArtist", "Album", "Title", "Year", "TrackNumber",
-        "DurationSeconds", "DurationMs", "Bitrate", "Genre", "Tags", "ReleaseDate", "Label",
+        "DurationSeconds", "DurationMs", "Bitrate", "Genre", "ReleaseDate", "Label",
         // The cover and video affordances on a row.
         "HasCoverArt", "HasMusicVideo",
         // Catalog ids: duplicate detection, Spotify matching on the Add pages, album grouping.
@@ -79,7 +79,7 @@ public class SongsListContractTests
     }
 
     [Fact]
-    public async Task Library_and_detail_publish_original_provider_tags_as_arrays()
+    public async Task Detail_carries_provider_tags_the_library_list_omits()
     {
         await using var db = NewContext();
         var song = NewSong("/tagged.flac");
@@ -88,8 +88,8 @@ public class SongsListContractTests
         db.Songs.Add(song);
         await db.SaveChangesAsync();
         using var library = JsonDocument.Parse(await Written(await ListSongsCaller.Invoke(db)));
-        Assert.Equal(new[] { "swedish house", "House" }, library.RootElement.GetProperty("songs")[0]
-            .GetProperty("tags").EnumerateArray().Select(t => t.GetString()));
+        var row = library.RootElement.GetProperty("songs")[0];
+        Assert.False(row.TryGetProperty("tags", out _));
         using var detail = JsonDocument.Parse(await Written(await SongsEndpoints.GetEnrichmentDetail(song.Id, db)));
         Assert.Equal(new[] { "swedish house", "House" }, detail.RootElement.GetProperty("tags")
             .EnumerateArray().Select(t => t.GetString()));
@@ -104,6 +104,7 @@ public class SongsListContractTests
     [InlineData("OriginalArtist")]
     [InlineData("OriginalAlbum")]
     [InlineData("OriginalTitle")]
+    [InlineData("Tags")]
     [InlineData("EnrichmentError")]
     [InlineData("IndexedAtUtc")]
     [InlineData("LibraryBuiltAtUtc")]
@@ -152,7 +153,7 @@ public class SongsListContractTests
         // Non-null values are still written, false and zero included.
         Assert.Equal(0, row.GetProperty("playCount").GetInt32());
         Assert.False(row.GetProperty("isBuilt").GetBoolean());
-        Assert.Empty(row.GetProperty("tags").EnumerateArray());
+        Assert.False(row.TryGetProperty("tags", out _));
         // The review queue's original tags are absent, not null, on the library list.
         Assert.False(body.RootElement.TryGetProperty("originalTags", out _));
     }
