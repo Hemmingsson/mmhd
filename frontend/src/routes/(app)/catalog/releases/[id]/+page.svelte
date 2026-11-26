@@ -255,14 +255,16 @@
                 <Button
                   variant="tinted"
                   size="sm"
-                  class="rounded-full gap-1.5"
-                  disabled={trackAcquireBusy || !providerEditionId}
+                  class="pointer-coarse:min-h-11 rounded-full gap-1.5"
+                  disabled={trackAcquireBusy}
                   aria-busy={trackAcquireBusy}
-                  title={!providerEditionId ? 'Choose a provider edition under Availability' : undefined}
                   onclick={() => void acquireSelectedTracks(detail.id, detail.tracklist)}
                 >
                   {#if trackAcquireBusy}
-                    <LoaderCircle class="size-4 animate-spin" aria-hidden="true" />
+                    <LoaderCircle
+                      class="size-4 animate-spin motion-reduce:animate-none"
+                      aria-hidden="true"
+                    />
                   {/if}
                   {#key selectedTrackSequences.size > 0 ? 'some' : 'all'}
                     <span class="mh-crossfade transition-opacity duration-150 ease-out">

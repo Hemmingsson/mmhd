@@ -27,11 +27,8 @@
 
 {#snippet trackRow(track: CatalogTrackDto, depth: number)}
   {#if track.type === 'heading'}
-    <li
-      class={cn('text-title-3 pt-3 pb-1 font-semibold first:pt-0 md:text-sm', depth > 0 && 'pl-4')}
-      role="presentation"
-    >
-      {track.title}
+    <li class={cn('pt-3 pb-1 first:pt-0', depth > 0 && 'pl-4')}>
+      <h3 class="text-title-3 font-semibold md:text-sm">{track.title}</h3>
     </li>
     {#each track.subTracks as sub (sub.sequence + ':' + (sub.position ?? '') + ':' + sub.title)}
       {@render trackRow(sub, depth + 1)}
@@ -41,19 +38,23 @@
       class={cn(
         'border-separator flex flex-col gap-0.5 border-b py-2 last:border-b-0',
         depth > 0 && 'pl-4',
-        selectable && isSelected(track.sequence) && 'bg-accent/40'
+        selectable && isSelected(track.sequence) && 'bg-accent'
       )}
     >
-      <div class="flex items-baseline gap-3">
+      <div class="flex items-center gap-2 md:items-baseline md:gap-3">
         {#if selectable && onToggleTrack}
-          <input
-            type="checkbox"
-            class="mt-0.5 size-4 shrink-0 rounded border-(--border)"
-            checked={isSelected(track.sequence)}
-            disabled={track.owned}
-            aria-label={`Select ${track.title}`}
-            onchange={() => onToggleTrack(track.sequence)}
-          />
+          <label
+            class="relative grid size-11 shrink-0 place-items-center after:absolute after:inset-x-0 after:inset-y-0 pointer-coarse:after:-inset-1.5"
+          >
+            <input
+              type="checkbox"
+              class="size-[18px] shrink-0 rounded border border-(--border) accent-primary disabled:cursor-not-allowed"
+              checked={isSelected(track.sequence)}
+              disabled={track.owned}
+              aria-label={`Select ${track.title}`}
+              onchange={() => onToggleTrack(track.sequence)}
+            />
+          </label>
         {/if}
         <span class="text-muted-foreground text-footnote w-10 shrink-0 tabular-nums md:text-xs"
           >{track.position ?? ''}</span
@@ -69,7 +70,12 @@
         </span>
       </div>
       {#if track.credits.length > 0}
-        <p class="text-muted-foreground text-caption-2 pl-[3.25rem] md:text-[11px]">
+        <p
+          class={cn(
+            'text-muted-foreground text-caption-2 md:text-[11px]',
+            selectable ? 'pl-[5.75rem] md:pl-[6rem]' : 'pl-[3.25rem]'
+          )}
+        >
           {track.credits
             .map((c) => {
               const name = creditDisplayName(c);

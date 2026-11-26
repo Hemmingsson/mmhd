@@ -10,6 +10,11 @@
   import CatalogReleaseCard from '#lib/catalog/components/CatalogReleaseCard.svelte';
   import { compareDiscogsEditions } from '#lib/catalog/discogs-edition-sort.ts';
   import type { CatalogDiscographyItemDto as LabelEdition } from '#lib/catalog/types.ts';
+  import { Button } from '#lib/components/ui/button/index.ts';
+  import { motionFly } from '#lib/motion.ts';
+  import { cn } from '#lib/utils.ts';
+  import { cubicOut } from 'svelte/easing';
+  import { fly } from 'svelte/transition';
   let {
     id,
     kind = 'label',
@@ -28,7 +33,11 @@
   const finished = new SvelteSet<number>();
   let limit = $state(50);
   const ordered = $derived(entries.toSorted((a, b) => compareDiscogsEditions(a, b, sort)));
-  const remaining = $derived(ordered.filter((row) => edition(row) && !finished.has(edition(row)!)));
+  const remaining = $derived(
+    ordered.filter(
+      (row) => edition(row) && !finished.has(edition(row)!) && !row.owned
+    )
+  );
   async function load() {
     busy = true;
     error = false;
@@ -85,29 +94,70 @@
 </script>
 
 <section class="my-6" aria-label="Discogs releases">
-  <header class="flex flex-wrap items-baseline justify-between gap-2">
-    <h2 class="text-title-2 font-bold">Discogs releases{total !== null ? ' · ' + total : ''}</h2>
-    {#if remaining.length > 1}<button
-        class="bg-primary/10 text-primary ml-auto inline-flex items-center gap-2 rounded-full px-3 py-1"
-        disabled={busy || error || pending.size > 0}
-        onclick={() => (confirmAll = true)}><Download class="size-4" />Get all missing</button
-      >{/if}
-    <label
-      >Sort <select bind:value={sort}
-        ><option value="newest">Newest first</option><option value="oldest">Oldest first</option
-        ><option value="title">Title A–Z</option></select
-      ></label
-    >
+  <header class="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
+    <h2 class="text-title-2 font-bold md:text-lg">
+      Discogs releases{#if total !== null}<span class="text-muted-foreground font-normal tabular-nums">
+          · {total}</span
+        >{/if}
+    </h2>
+    {#if remaining.length > 1}
+      <div
+        class="ml-auto"
+        in:fly={motionFly({ y: 4, duration: 180, easing: cubicOut, opacity: 0 })}
+      >
+        <Button
+          variant="tinted"
+          size="sm"
+          class="pointer-coarse:min-h-11 rounded-full"
+          disabled={busy || error || pending.size > 0}
+          aria-busy={pending.size > 0}
+          onclick={() => (confirmAll = true)}
+        >
+          <Download class="size-4" aria-hidden="true" />
+          Get all missing
+        </Button>
+      </div>
+    {/if}
+    <label class="text-muted-foreground text-footnote flex items-center gap-2 md:text-xs">
+      <span>Sort</span>
+      <select
+        class="bg-secondary text-foreground min-h-11 rounded-lg border border-transparent px-2 py-1.5 text-base md:min-h-0 md:text-sm"
+        bind:value={sort}
+      >
+        <option value="newest">Newest first (owned first)</option>
+        <option value="oldest">Oldest first (owned first)</option>
+        <option value="title">Title A–Z (owned first)</option>
+      </select>
+    </label>
   </header>
-  {#if busy}<p role="status">
-      Loading releases{total ? ' · ' + entries.length + ' of ' + total : '…'}
-    </p>{/if}
+  {#if busy}
+    <p class="text-muted-foreground text-footnote py-2 md:text-xs" role="status">
+      Loading releases{#if total}<span class="tabular-nums">
+          · {entries.length} of {total}</span
+        >{:else}…{/if}
+    </p>
+  {/if}
   {#if error}
-    <p role="alert">Couldn’t load the complete Discogs list.</p>
-    <button onclick={load}>Retry loading Discogs releases</button>
+    <p class="text-destructive-text text-subheadline py-2 md:text-sm" role="alert">
+      Couldn’t load the complete Discogs list.
+    </p>
+    <Button
+      variant="gray"
+      size="sm"
+      class="pointer-coarse:min-h-11 rounded-full"
+      disabled={busy}
+      onclick={() => void load()}
+    >
+      Retry loading Discogs releases
+    </Button>
   {/if}
   {#each ordered.slice(0, limit) as row (key(row))}
-    <div class="border-separator flex items-center justify-between gap-3 border-b py-2">
+    <div
+      class={cn(
+        'border-separator flex items-center justify-between gap-3 border-b py-2',
+        row.owned && 'border-l-primary border-l-2 pl-2'
+      )}
+    >
       <CatalogReleaseCard
         item={row}
         href={row.masterId
@@ -117,25 +167,44 @@
             : 'https://www.discogs.com/' + row.kind + '/' + row.discogsId}
         class="min-w-0 flex-1"
       />
-      <button
-        class="bg-primary text-primary-foreground grid size-10 shrink-0 place-items-center rounded-full disabled:opacity-70"
-        aria-label={'Get ' + row.title}
-        title={finished.has(edition(row)!) ? 'Already handled' : 'Get this release'}
-        disabled={!edition(row) || pending.size > 0 || finished.has(edition(row)!)}
-        onclick={() => queue([row])}
+      <Button
+        variant="default"
+        size="icon"
+        class="size-11 shrink-0 rounded-full"
+        aria-label={row.owned
+          ? 'Owned in library'
+          : finished.has(edition(row)!)
+            ? 'Already handled'
+            : `Get ${row.title}`}
+        aria-busy={edition(row) != null && pending.has(edition(row)!)}
+        disabled={!edition(row) || pending.size > 0 || finished.has(edition(row)!) || row.owned}
+        onclick={() => void queue([row])}
       >
-        {#if pending.has(edition(row)!)}<LoaderCircle
-            class="size-5 animate-spin"
-          />{:else if finished.has(edition(row)!)}<Check class="size-5" />{:else}<Download
-            class="size-5"
-          />{/if}
-      </button>
+        {#if pending.has(edition(row)!)}
+          <LoaderCircle class="size-5 animate-spin motion-reduce:animate-none" aria-hidden="true" />
+        {:else if finished.has(edition(row)!) || row.owned}
+          <Check class="size-5" aria-hidden="true" />
+        {:else}
+          <Download class="size-5" aria-hidden="true" />
+        {/if}
+      </Button>
     </div>
   {/each}
-  {#if !busy && !error && !entries.length}<p>Discogs lists no releases for this {kind}.</p>{/if}
-  {#if entries.length > limit}<button class="text-primary my-3" onclick={() => (limit += 50)}
-      >Show more releases</button
-    >{/if}
+  {#if !busy && !error && !entries.length}
+    <p class="text-muted-foreground text-body py-4 md:text-sm">
+      Discogs lists no releases for this {kind}.
+    </p>
+  {/if}
+  {#if entries.length > limit}
+    <Button
+      variant="ghost"
+      size="sm"
+      class="text-primary pointer-coarse:min-h-11 my-3 rounded-full"
+      onclick={() => (limit += 50)}
+    >
+      Show more releases
+    </Button>
+  {/if}
 </section>
 
 <AlertDialog.Root bind:open={confirmAll}>
@@ -149,7 +218,7 @@
     >
     <AlertDialog.Footer
       ><AlertDialog.Cancel>Cancel</AlertDialog.Cancel><AlertDialog.Action
-        onclick={() => void queue(remaining)}>Get missing tracks</AlertDialog.Action
+        onclick={() => void queue(remaining)}>Get all missing</AlertDialog.Action
       ></AlertDialog.Footer
     ></AlertDialog.Content
   >

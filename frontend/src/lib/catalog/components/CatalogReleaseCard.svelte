@@ -29,7 +29,7 @@
 <a
   {href}
   class={cn(
-    'hover:bg-accent focus-visible:ring-ring flex gap-3 rounded-xl p-2 focus-visible:ring-2 focus-visible:outline-hidden',
+    'hover:bg-accent pointer-coarse:active:bg-accent focus-visible:ring-ring flex gap-3 rounded-xl p-2 focus-visible:ring-2 focus-visible:outline-hidden',
     className
   )}
 >
@@ -47,7 +47,7 @@
       <CatalogOwnedBadge owned={item.owned} compact class="shrink-0" />
     </span>
     {#if subtitle}
-      <span class="text-muted-foreground text-subheadline block truncate md:text-xs"
+      <span class="text-muted-foreground text-subheadline block truncate tabular-nums md:text-xs"
         >{subtitle}</span
       >
     {/if}
