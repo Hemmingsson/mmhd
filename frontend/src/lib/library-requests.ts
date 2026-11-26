@@ -17,5 +17,3 @@ export const LIBRARY_SONGS_PATH = '/songs?includeDeleted=false';
 
 /** The album cards, relative to {@link API_PREFIX}; the store asks with no filters. */
 export const LIBRARY_ALBUMS_PATH = '/api/albums';
-
-/** Opt-in owner-library album projection: pass `{ ownerIdentities: true }` to {@link fetchAlbumsIfChanged}. */

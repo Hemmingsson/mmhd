@@ -661,12 +661,6 @@ export interface AlbumQuery {
   /** A year, or `"unknown"` for the no-year bucket. */
   year?: string | null;
   unreleased?: boolean;
-  /**
-   * When true, album/artist on own rows come from owner-library identity links (`OwnerAlbumRead`)
-   * instead of legacy `SongMetadata` columns. Opt-in; default false keeps today’s grid. Skips the
-   * library ETag filter on the server so linked titles can update without a full library re-fetch.
-   */
-  ownerIdentities?: boolean;
 }
 
 function albumsPath(query: AlbumQuery): string {
@@ -676,7 +670,6 @@ function albumsPath(query: AlbumQuery): string {
   if (query.artist) params.set('artist', query.artist);
   if (query.year) params.set('year', query.year);
   if (query.unreleased) params.set('unreleased', 'true');
-  if (query.ownerIdentities) params.set('ownerIdentities', 'true');
   return `${LIBRARY_ALBUMS_PATH}${params.size > 0 ? `?${params}` : ''}`;
 }
 
