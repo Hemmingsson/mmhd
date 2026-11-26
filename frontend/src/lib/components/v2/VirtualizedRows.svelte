@@ -2,6 +2,7 @@
   import { tick, untrack } from 'svelte';
   import type { Snippet } from 'svelte';
   import { createVirtualizer } from '@tanstack/svelte-virtual';
+  import { observeListOffset } from '#lib/virtual-list-offset.ts';
 
   let {
     items,
@@ -26,6 +27,7 @@
   let list = $state<HTMLElement | null>(null);
   let previousItems: readonly T[];
   let focusRequest = 0;
+  let scrollMargin = $state(0);
 
   function findScrollElement(): HTMLElement | null {
     if (typeof document === 'undefined') return null;
@@ -58,6 +60,7 @@
     const currentKey = keyFor;
     return {
       count: rowCount,
+      scrollMargin,
       estimateSize: () => rowSize,
       gap: rowGap,
       overscan: 4,
@@ -74,14 +77,28 @@
       $virtualizer.setOptions(options);
       if (resetScroll) {
         const scrollElement = findScrollElement();
-        if (scrollElement) scrollElement.scrollTop = 0;
+        if (
+          scrollElement &&
+          scrollElement.scrollTop >= scrollMargin &&
+          scrollElement.scrollTop < scrollMargin + $virtualizer.getTotalSize()
+        )
+          scrollElement.scrollTop = scrollMargin;
       }
     });
   });
 
   const attachList = (element: HTMLElement) => {
     list = element;
+    const scroller = untrack(findScrollElement);
+    const stop = untrack(() =>
+      scroller
+        ? observeListOffset(element, scroller, false, (offset) => {
+            scrollMargin = offset;
+          })
+        : () => {}
+    );
     return () => {
+      stop();
       if (list === element) list = null;
     };
   };
@@ -122,7 +139,7 @@
           list.getBoundingClientRect().top -
           scrollElement.getBoundingClientRect().top +
           scrollElement.scrollTop;
-        scrollElement.scrollTop = listOffset + rowIndex * estimateSize;
+        scrollElement.scrollTop = listOffset + rowIndex * (estimateSize + gap);
         scrollElement.dispatchEvent(new Event('scroll'));
       }
     }
@@ -130,11 +147,15 @@
     await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
     await tick();
     if (request !== focusRequest) return;
-    list
-      ?.querySelector<HTMLElement>(
-        `[data-virtual-item="${nextIndex}"] a[href], [data-virtual-item="${nextIndex}"] button:not([disabled]), [data-virtual-item="${nextIndex}"] input:not([disabled]), [data-virtual-item="${nextIndex}"] select:not([disabled]), [data-virtual-item="${nextIndex}"] textarea:not([disabled]), [data-virtual-item="${nextIndex}"] [tabindex]:not([tabindex="-1"])`
-      )
-      ?.focus();
+    const target = list?.querySelector(`[data-virtual-item="${nextIndex}"]`);
+    const controls = target
+      ? [
+          ...target.querySelectorAll<HTMLElement>(
+            'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+          )
+        ].filter((element) => element.tabIndex >= 0 && !element.closest('[hidden], [inert]'))
+      : [];
+    (event.shiftKey ? controls.at(-1) : controls[0])?.focus();
   }
 </script>
 
@@ -152,7 +173,8 @@
       role="presentation"
       {@attach measureRow}
       class={rowClass}
-      style="position: absolute; top: 0; left: 0; width: 100%; transform: translateY({row.start}px);"
+      style="position: absolute; top: 0; left: 0; width: 100%; transform: translateY({row.start -
+        scrollMargin}px);"
     >
       {#each rowItems(row.index) as item, column (keyFor(item))}
         {@const itemIndex = row.index * columns + column}

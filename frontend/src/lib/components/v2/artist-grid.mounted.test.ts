@@ -36,6 +36,16 @@ async function settle() {
 describe('large artist grid', () => {
   it('keeps mounted cards and image sources bounded at the start and after deep scroll', async () => {
     const viewport = scrollHost();
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(
+      function mockGeometry1(this: HTMLElement) {
+        return new DOMRect(
+          0,
+          -viewport.scrollTop,
+          1200,
+          this.hasAttribute('data-index') ? 220 : 640
+        );
+      }
+    );
     const originalOffsetHeight = Object.getOwnPropertyDescriptor(
       HTMLElement.prototype,
       'offsetHeight'

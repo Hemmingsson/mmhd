@@ -2,6 +2,7 @@
   import type { Snippet } from 'svelte';
   import { tick, untrack } from 'svelte';
   import { createVirtualizer } from '@tanstack/svelte-virtual';
+  import { observeListOffset } from '#lib/virtual-list-offset.ts';
 
   let {
     items,
@@ -19,6 +20,7 @@
 
   let host = $state<HTMLElement | null>(null);
   let focusRequest = 0;
+  let scrollMargin = $state(0);
   function findScrollElement(): HTMLElement | null {
     if (typeof document === 'undefined') return null;
     for (
@@ -45,6 +47,7 @@
 
   const options = $derived({
     count: items.length,
+    scrollMargin,
     horizontal: true,
     estimateSize: () => estimateSize,
     gap,
@@ -59,7 +62,16 @@
 
   function attachHost(element: HTMLElement) {
     host = element;
+    const scroller = untrack(findScrollElement);
+    const stop = untrack(() =>
+      scroller
+        ? observeListOffset(element, scroller, true, (offset) => {
+            scrollMargin = offset;
+          })
+        : () => {}
+    );
     return () => {
+      stop();
       if (host === element) host = null;
     };
   }
@@ -100,11 +112,15 @@
     await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
     await tick();
     if (request !== focusRequest) return;
-    host
-      .querySelector<HTMLElement>(
-        `[data-virtual-item="${nextIndex}"] a[href], [data-virtual-item="${nextIndex}"] button:not([disabled]), [data-virtual-item="${nextIndex}"] input:not([disabled]), [data-virtual-item="${nextIndex}"] select:not([disabled]), [data-virtual-item="${nextIndex}"] textarea:not([disabled]), [data-virtual-item="${nextIndex}"] [tabindex]:not([tabindex="-1"])`
-      )
-      ?.focus();
+    const target = host?.querySelector(`[data-virtual-item="${nextIndex}"]`);
+    const controls = target
+      ? [
+          ...target.querySelectorAll<HTMLElement>(
+            'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+          )
+        ].filter((element) => element.tabIndex >= 0 && !element.closest('[hidden], [inert]'))
+      : [];
+    (event.shiftKey ? controls.at(-1) : controls[0])?.focus();
   }
 </script>
 
@@ -118,7 +134,8 @@
     <div
       data-index={item.index}
       role="presentation"
-      style="position: absolute; top: 0; left: 0; height: 260px; transform: translateX({item.start}px); width: {estimateSize}px;"
+      style="position: absolute; top: 0; left: 0; height: 260px; transform: translateX({item.start -
+        scrollMargin}px); width: {estimateSize}px;"
     >
       <div
         data-virtual-item={item.index}

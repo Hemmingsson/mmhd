@@ -32,3 +32,33 @@
     <img src={portrait} alt="" width="160" height="160" loading="lazy" decoding="async" />
   {/if}
 </span>
+
+<style>
+  .art {
+    position: relative;
+    display: grid;
+    place-items: center;
+    overflow: hidden;
+    width: 100%;
+    aspect-ratio: 1;
+    margin-bottom: 0.5rem;
+    flex: none;
+    border-radius: 50%;
+    background: var(--muted);
+    color: var(--muted-foreground);
+  }
+  .art img {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+  }
+  @media (max-width: 600px) {
+    .art {
+      width: 3rem;
+      grid-row: span 2;
+      margin: 0;
+    }
+  }
+</style>
