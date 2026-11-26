@@ -297,6 +297,113 @@ public class SpotifyCollectionReadServiceTests
     }
 
     [Fact]
+    public async Task AccountRevisionChangeDoesNotResumeDeferredPagesFromPreviousAccount()
+    {
+        var clock = new ManualTimeProvider(new DateTimeOffset(2026, 11, 26, 12, 0, 0, TimeSpan.Zero));
+        var api = new PageApi
+        {
+            PlaylistPage = (offset, _) => offset == 0
+                ? Task.FromResult(Page(100, offset, "account-a"))
+                : Task.FromException<SpotifyPlaylistTracksResponse>(new SpotifyRateLimitException(TimeSpan.FromMinutes(1)))
+        };
+        var reader = new SpotifyCollectionReadService(api, clock);
+        var owner = Guid.NewGuid();
+
+        var deferred = await reader.ReadPlaylistAsync(owner, "p");
+        api.AccountRevision = "account-b";
+        api.PlaylistPage = (offset, _) => Task.FromResult(Page(100, offset, "account-b"));
+        var resumed = await reader.ReadPlaylistAsync(owner, "p");
+
+        Assert.False(deferred.IsComplete);
+        Assert.True(resumed.IsComplete);
+        Assert.Equal("account-b-0", resumed.Items[0].SpotifyId);
+        Assert.Equal([0, 50, 0, 50], api.TrackOffsets);
+        Assert.Equal(0, reader.GetHealth(owner, "account-b").DeferredReads);
+    }
+
+    [Fact]
+    public async Task AccountChangeWhileSecondPageIsPendingDiscardsTheWholeSnapshot()
+    {
+        var api = new PageApi();
+        var pageStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releasePage = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        api.PlaylistPage = async (offset, _) =>
+        {
+            if (offset == 50)
+            {
+                pageStarted.SetResult();
+                await releasePage.Task;
+            }
+            return Page(100, offset, "account-a");
+        };
+        var reader = new SpotifyCollectionReadService(api, TimeProvider.System);
+
+        var read = reader.ReadPlaylistAsync(Guid.NewGuid(), "p");
+        await pageStarted.Task;
+        api.AccountRevision = "account-b";
+        releasePage.SetResult();
+        var snapshot = await read;
+
+        Assert.False(snapshot.IsComplete);
+        Assert.Empty(snapshot.Items);
+        Assert.Equal("account-a", snapshot.AccountRevision);
+    }
+
+    [Fact]
+    public async Task AccountChangeWhileClosingVersionCheckIsPendingDiscardsSnapshot()
+    {
+        var api = new PageApi();
+        var finalCheckStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseCheck = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        api.VersionRead = async () =>
+        {
+            if (api.VersionCalls == 2)
+            {
+                finalCheckStarted.SetResult();
+                await releaseCheck.Task;
+            }
+            return api.Lookup("p");
+        };
+        var reader = new SpotifyCollectionReadService(api, TimeProvider.System);
+
+        var read = reader.ReadPlaylistAsync(Guid.NewGuid(), "p");
+        await finalCheckStarted.Task;
+        api.AccountRevision = "account-b";
+        releaseCheck.SetResult();
+        var snapshot = await read;
+
+        Assert.False(snapshot.IsComplete);
+        Assert.Empty(snapshot.Items);
+        Assert.Equal("account-a", snapshot.AccountRevision);
+    }
+
+    [Fact]
+    public async Task AccountChangeDuringKnownSnapshotValidationDoesNotReturnUnchanged()
+    {
+        var api = new PageApi();
+        var versionStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseVersion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        api.VersionRead = async () =>
+        {
+            versionStarted.SetResult();
+            await releaseVersion.Task;
+            return api.Lookup("p");
+        };
+        var reader = new SpotifyCollectionReadService(api, TimeProvider.System);
+        var fingerprint = SpotifyCollectionReadService.SnapshotFingerprint("account-a", api.Version);
+
+        var read = reader.ReadPlaylistAsync(Guid.NewGuid(), "p", fingerprint);
+        await versionStarted.Task;
+        api.AccountRevision = "account-b";
+        releaseVersion.SetResult();
+        var snapshot = await read;
+
+        Assert.False(snapshot.IsUnchanged);
+        Assert.False(snapshot.IsComplete);
+        Assert.Empty(snapshot.Items);
+    }
+
+    [Fact]
     public async Task CancelledCallerDoesNotPoisonConcurrentReaderForSameCollection()
     {
         var api = new PageApi();
@@ -369,7 +476,7 @@ public class SpotifyCollectionReadServiceTests
         public List<int> LikedOffsets { get; } = [];
         public Func<Exception?>? LikedFailure { get; set; }
         public int LikedTotal { get; set; }
-        public string? AccountRevision { get; set; }
+        public string? AccountRevision { get; set; } = "account-a";
         public int VersionCalls { get; private set; }
         public Func<Task<SpotifyPlaylistLookupResult>>? VersionRead { get; set; }
         public SpotifyPlaylistLookupResult Lookup(string id) => new(true, new SpotifyPlaylistItem(id, "playlist", null, null, 100, null, Version), false, null);

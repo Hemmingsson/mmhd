@@ -106,12 +106,18 @@ public sealed class PlaylistExportService(
             return new PlaylistExportResult(true, 0, 0, 0, []);
         }
 
+        var runAccountRevision = await spotifyApi.GetAccountRevisionAsync(ct);
+        if (runAccountRevision is null)
+            return new PlaylistExportResult(true, 0, 0, 0, []);
+
         // Live playlist snapshot drives rename + deletion detection, but only matters if a playlist (not
         // just Liked Songs) is subscribed — skip the call otherwise.
         Dictionary<string, SpotifyPlaylistItem>? liveById = null;
         if (subscriptions.Any(s => s.Kind == ExportedPlaylistKind.Playlist))
         {
             var live = await spotifyApi.GetPlaylistsAsync(ct);
+            if (!await collectionReads.IsAccountRevisionCurrentAsync(runAccountRevision, ct))
+                return new PlaylistExportResult(true, 0, 0, 0, []);
             liveById = live.Items
                 .GroupBy(p => p.SpotifyId, StringComparer.Ordinal)
                 .ToDictionary(g => g.Key, g => g.First(), StringComparer.Ordinal);
@@ -125,6 +131,8 @@ public sealed class PlaylistExportService(
         foreach (var sub in subscriptions)
         {
             ct.ThrowIfCancellationRequested();
+            if (!await collectionReads.IsAccountRevisionCurrentAsync(runAccountRevision, ct))
+                break;
 
             string name;
             if (sub.Kind == ExportedPlaylistKind.Playlist)
@@ -168,8 +176,19 @@ public sealed class PlaylistExportService(
                 continue;
             }
 
+            if (!string.Equals(snapshot.AccountRevision, runAccountRevision, StringComparison.Ordinal)
+                || !await collectionReads.IsSnapshotCurrentAsync(snapshot, ct))
+            {
+                logger.LogInformation("Spotify connection changed during export; preserving the current collection file");
+                break;
+            }
+
             var collection = new ExportCollection(sub.Kind, sub.SpotifyPlaylistId, name, snapshot.Items);
-            var (total, matched, summary) = await ExportCollectionAsync(collection, playlistsDir, usedFileNames, ct);
+            if (!await collectionReads.IsSnapshotCurrentAsync(snapshot, ct))
+                break;
+            var (total, matched, summary) = await ExportCollectionAsync(collection, snapshot, playlistsDir, usedFileNames, ct);
+            if (summary is null)
+                break;
             totalTracks += total;
             matchedTracks += matched;
             summaries.Add(summary);
@@ -335,14 +354,27 @@ public sealed class PlaylistExportService(
         string Name,
         IReadOnlyList<SpotifyTrackItem> Tracks);
 
-    private async Task<(int Total, int Matched, ExportedPlaylistSummary Summary)> ExportCollectionAsync(
-        ExportCollection collection, string playlistsDir, HashSet<string> usedFileNames, CancellationToken ct)
+    private async Task<(int Total, int Matched, ExportedPlaylistSummary? Summary)> ExportCollectionAsync(
+        ExportCollection collection, SpotifyCollectionSnapshot snapshot, string playlistsDir, HashSet<string> usedFileNames, CancellationToken ct)
     {
         var entries = await ResolveEntriesAsync(collection.Tracks, ct);
+        if (!await collectionReads.IsSnapshotCurrentAsync(snapshot, ct))
+            return (0, 0, null);
         var fileName = BuildUniqueFileName(collection, usedFileNames);
         var filePath = Path.Combine(playlistsDir, fileName);
+        var stagedPath = filePath + ".account-check";
 
-        await writer.WriteAsync(filePath, playlistsDir, entries, ct);
+        try
+        {
+            await writer.WriteAsync(stagedPath, playlistsDir, entries, ct);
+            if (!await collectionReads.IsSnapshotCurrentAsync(snapshot, ct))
+                return (0, 0, null);
+            File.Move(stagedPath, filePath, overwrite: true);
+        }
+        finally
+        {
+            if (File.Exists(stagedPath)) File.Delete(stagedPath);
+        }
         await UpsertRowAsync(collection, filePath, collection.Tracks.Count, entries.Count, ct);
 
         logger.LogInformation(

@@ -23,7 +23,8 @@ public class SpotifyApiService(
     IOptions<MusicEnricherOptions> options,
     ILogger<SpotifyApiService> logger,
     SpotifyRequestCoordinator coordinator,
-    TimeProvider time) : ISpotifyApiService
+    TimeProvider time,
+    IOptions<SpotifyOptions> spotifyOptions) : ISpotifyApiService
 {
     private const string BaseUrl = "https://api.spotify.com/v1";
     private static readonly TimeSpan PlaylistsCacheTtl = TimeSpan.FromSeconds(60);
@@ -37,12 +38,19 @@ public class SpotifyApiService(
         var settings = await db.SpotifySettings.IgnoreQueryFilters()
             .AsNoTracking()
             .Where(s => s.OwnerUserId == ownerId)
-            .Select(s => new { s.ConnectedAtUtc, s.RefreshToken })
+            .Select(s => new { s.ConnectedAtUtc, s.AccessToken, s.RefreshToken, s.ClientId, s.ClientSecret })
             .FirstOrDefaultAsync(ct);
-        if (settings?.RefreshToken is not { Length: > 0 } refreshToken)
+        if (settings is not { ConnectedAtUtc: not null, AccessToken.Length: > 0, RefreshToken.Length: > 0 })
             return null;
-        var tokenHash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(refreshToken)));
-        return $"{settings.ConnectedAtUtc:O}:{tokenHash}";
+        var (clientId, clientSecret) = SpotifyAppCredentialsResolver.Resolve(
+            settings.ClientId is not null && settings.ClientSecret is not null
+                ? new SpotifySettings { ClientId = settings.ClientId, ClientSecret = settings.ClientSecret }
+                : null,
+            spotifyOptions.Value);
+        // This opaque revision is a cache namespace, not a credential. Access/refresh token
+        // rotation does not change it; reconnect and app-credential changes do.
+        var identity = $"{ownerId:N}|{settings.ConnectedAtUtc.Value:O}|{clientId ?? ""}|{clientSecret ?? ""}";
+        return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(identity)));
     }
 
     public async Task<SpotifyLikedSongsResponse> GetLikedSongsAsync(int offset = 0, int limit = 50, CancellationToken ct = default)
@@ -65,7 +73,10 @@ public class SpotifyApiService(
         var accountRevision = await GetAccountRevisionAsync(ct);
         var playlistsCacheKey = $"spotify_playlists:{ownerLookup.OwnerUserId:N}:{accountRevision ?? "disconnected"}";
         if (cache.TryGetValue(playlistsCacheKey, out SpotifyPlaylistsResponse? cached) && cached is not null)
+        {
+            await EnsureAccountRevisionAsync(accountRevision, ct);
             return cached;
+        }
 
         var allPlaylists = new List<SpotifyPlaylistItem>();
         string? nextUrl = $"{BaseUrl}/me/playlists?limit=50";
@@ -86,6 +97,7 @@ public class SpotifyApiService(
                 : null;
         }
 
+        await EnsureAccountRevisionAsync(accountRevision, ct);
         var response = new SpotifyPlaylistsResponse(allPlaylists);
         cache.Set(playlistsCacheKey, response, PlaylistsCacheTtl);
         return response;
@@ -134,7 +146,11 @@ public class SpotifyApiService(
 
     private async Task<string> SendAuthenticatedRequestAsync(string url, CancellationToken ct)
     {
+        var startingRevision = await GetAccountRevisionAsync(ct);
+        if (startingRevision is null)
+            throw new SpotifyNotConnectedException();
         var accessToken = await GetAccessTokenAsync(ct);
+        await EnsureAccountRevisionAsync(startingRevision, ct);
 
         for (var attempt = 0; attempt <= MaxRetries; attempt++)
         {
@@ -144,6 +160,7 @@ public class SpotifyApiService(
             request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", accessToken);
 
             using var response = await httpClient.SendAsync(request, ct);
+            await EnsureAccountRevisionAsync(startingRevision, ct);
             if (response.StatusCode != HttpStatusCode.TooManyRequests)
                 coordinator.RecordResponse(response, endpoint, "owner_oauth");
 
@@ -197,10 +214,18 @@ public class SpotifyApiService(
 
             if (!response.IsSuccessStatusCode)
                 response.EnsureSuccessStatusCode();
-            return await response.Content.ReadAsStringAsync(ct);
+            var body = await response.Content.ReadAsStringAsync(ct);
+            await EnsureAccountRevisionAsync(startingRevision, ct);
+            return body;
         }
 
         throw new SpotifyRateLimitException(TimeSpan.Zero);
+    }
+
+    private async Task EnsureAccountRevisionAsync(string? expected, CancellationToken ct)
+    {
+        if (!string.Equals(await GetAccountRevisionAsync(ct), expected, StringComparison.Ordinal))
+            throw new SpotifyAccountChangedException();
     }
 
     private async Task<SpotifyAttemptLease> AcquireAccountPermitAsync(string endpoint, CancellationToken ct)

@@ -153,6 +153,9 @@ public class WishlistService(
                 : await collectionReads.ReadPlaylistAsync(ownerId, source.SpotifyPlaylistId!,
                     source.TracksRecordedAtUtc is not null ? source.RemoteChecksum : null, ct);
 
+        if (!await collectionReads.IsSnapshotCurrentAsync(snapshot, ct))
+            return new WishlistSyncResult(source.Id, 0, 0);
+
         if (snapshot.IsUnchanged)
         {
             source.LastSyncedAtUtc = DateTime.UtcNow;
@@ -192,19 +195,31 @@ public class WishlistService(
             });
             added++;
         }
+        if (!await collectionReads.IsSnapshotCurrentAsync(snapshot, ct))
+        {
+            foreach (var addedItem in db.ChangeTracker.Entries<WishlistItem>()
+                         .Where(e => e.State == EntityState.Added && e.Entity.WishlistSourceId == source.Id)
+                         .ToArray())
+                addedItem.State = EntityState.Detached;
+            return new WishlistSyncResult(source.Id, 0, 0);
+        }
         await db.SaveChangesAsync(ct);
 
         if (snapshot.IsComplete)
         {
+            if (!await collectionReads.IsSnapshotCurrentAsync(snapshot, ct))
+                return new WishlistSyncResult(source.Id, 0, 0);
             var itemIdBySpotifyId = await db.WishlistItems
                 .IgnoreQueryFilters()
                 .Where(w => w.OwnerUserId == ownerId && w.SpotifyTrackId != null && remoteOrder.Contains(w.SpotifyTrackId))
                 .Select(w => new { w.Id, w.SpotifyTrackId })
                 .ToDictionaryAsync(w => w.SpotifyTrackId!, w => w.Id, StringComparer.Ordinal, ct);
+            if (!await collectionReads.IsSnapshotCurrentAsync(snapshot, ct))
+                return new WishlistSyncResult(source.Id, 0, 0);
             await RecordSourceTracksAsync(source, OrderedItemIds(remoteOrder, itemIdBySpotifyId), ct);
             if (source.SourceType == WishlistSourceType.Playlist)
                 source.RemoteChecksum = SpotifyCollectionReadService.SnapshotFingerprint(
-                    await spotifyApi.GetAccountRevisionAsync(ct), snapshot.SnapshotId);
+                    snapshot.AccountRevision, snapshot.SnapshotId);
         }
 
         source.LastSyncedAtUtc = DateTime.UtcNow;

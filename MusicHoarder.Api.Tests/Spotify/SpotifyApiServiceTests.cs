@@ -17,6 +17,51 @@ namespace MusicHoarder.Api.Tests.Spotify;
 public class SpotifyApiServiceTests
 {
     [Fact]
+    public async Task AccountRevisionSurvivesRefreshTokenRotationButChangesOnReconnectOrCredentialChange()
+    {
+        await using var db = CreateDb();
+        SeedConnectedSettings(db);
+        var service = CreateService(db);
+
+        var connectedRevision = await service.GetAccountRevisionAsync();
+        var settings = await db.SpotifySettings.SingleAsync();
+        settings.RefreshToken = "rotated-refresh-token";
+        await db.SaveChangesAsync();
+        Assert.Equal(connectedRevision, await service.GetAccountRevisionAsync());
+
+        settings.ConnectedAtUtc = settings.ConnectedAtUtc!.Value.AddMinutes(1);
+        await db.SaveChangesAsync();
+        var reconnectedRevision = await service.GetAccountRevisionAsync();
+        Assert.NotEqual(connectedRevision, reconnectedRevision);
+
+        settings.ClientId = "new-client-id";
+        await db.SaveChangesAsync();
+        Assert.NotEqual(reconnectedRevision, await service.GetAccountRevisionAsync());
+    }
+
+    [Fact]
+    public async Task GetPlaylists_DoesNotCacheResponseAcrossConnectionChangeAndUsesNewRevisionCache()
+    {
+        await using var db = CreateDb();
+        SeedConnectedSettings(db);
+        var settings = await db.SpotifySettings.SingleAsync();
+        var handler = new ConnectionChangingHandler(() =>
+        {
+            settings.ConnectedAtUtc = settings.ConnectedAtUtc!.Value.AddMinutes(1);
+            db.SaveChanges();
+        }, """{"items":[{"id":"pl","name":"Road trip","items":{"total":1}}],"next":null}""");
+        var service = CreateService(db, handler);
+
+        await Assert.ThrowsAsync<SpotifyAccountChangedException>(() => service.GetPlaylistsAsync());
+        var second = await service.GetPlaylistsAsync();
+        var cached = await service.GetPlaylistsAsync();
+
+        Assert.Equal(2, handler.SendCount);
+        Assert.Single(second.Items);
+        Assert.Single(cached.Items);
+    }
+
+    [Fact]
     public async Task GetLikedSongs_WhenNotConnected_ThrowsSpotifyNotConnectedException()
     {
         await using var db = CreateDb();
@@ -638,7 +683,7 @@ public class SpotifyApiServiceTests
         });
         var time = timeProvider ?? TimeProvider.System;
         return new SpotifyApiService(scopeFactory, oauthService, apiHttpClient, cache, ownerLookup, enricherOpts, logger,
-            coordinator ?? new SpotifyRequestCoordinator(enricherOpts, time), time);
+            coordinator ?? new SpotifyRequestCoordinator(enricherOpts, time), time, oauthOpts);
     }
 
     private sealed class FakeHttpHandler(
@@ -670,6 +715,26 @@ public class SpotifyApiServiceTests
             return Task.FromResult(new HttpResponseMessage(statusCode)
             {
                 Content = new StringContent(responseBody, System.Text.Encoding.UTF8, "application/json"),
+            });
+        }
+    }
+
+    private sealed class ConnectionChangingHandler(Action changeConnection, string body) : HttpMessageHandler
+    {
+        private bool changed;
+        public int SendCount { get; private set; }
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            SendCount++;
+            if (!changed)
+            {
+                changed = true;
+                changeConnection();
+            }
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(body, System.Text.Encoding.UTF8, "application/json"),
             });
         }
     }

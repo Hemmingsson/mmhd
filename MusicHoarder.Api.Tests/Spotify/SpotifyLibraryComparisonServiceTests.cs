@@ -460,6 +460,7 @@ public class SpotifyLibraryComparisonServiceTests
 
     private sealed class StubSpotifyApiService(SpotifyLikedSongsResponse likedSongs) : ISpotifyApiService
     {
+        public Task<string?> GetAccountRevisionAsync(CancellationToken ct = default) => Task.FromResult<string?>("comparison-account");
         public Task<SpotifyLikedSongsResponse> GetLikedSongsAsync(int offset = 0, int limit = 50, CancellationToken ct = default)
         {
             var items = likedSongs.Items.Skip(offset).Take(limit).ToList();

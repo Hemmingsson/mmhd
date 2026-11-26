@@ -435,6 +435,7 @@ public class PlaylistExportServiceTests
         Func<string, SpotifyPlaylistTracksResponse>? tracksFor = null) : ISpotifyApiService
     {
         public int LookupCalls { get; private set; }
+        public Task<string?> GetAccountRevisionAsync(CancellationToken ct = default) => Task.FromResult<string?>("export-account");
 
         public Task<SpotifyLikedSongsResponse> GetLikedSongsAsync(int offset = 0, int limit = 50, CancellationToken ct = default)
         {

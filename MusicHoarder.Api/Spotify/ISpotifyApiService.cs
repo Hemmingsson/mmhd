@@ -69,3 +69,7 @@ public record SpotifyPlaylistTracksResponse(
     int Offset,
     int Limit,
     IReadOnlyList<SpotifyTrackItem> Items);
+
+/// <summary>Raised when a Spotify connection changes while an authenticated response is in flight.</summary>
+public sealed class SpotifyAccountChangedException()
+    : InvalidOperationException("The Spotify connection changed while reading data. Retry with the current connection.");

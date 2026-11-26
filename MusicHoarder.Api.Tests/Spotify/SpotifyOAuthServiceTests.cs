@@ -465,6 +465,39 @@ public class SpotifyOAuthServiceTests
     }
 
     [Fact]
+    public async Task RefreshAccessToken_DoesNotOverwriteAReconnectedAccount()
+    {
+        await using var db = CreateDb();
+        db.SpotifySettings.Add(new SpotifySettings
+        {
+            OwnerUserId = MusicHoarder.Api.Auth.WellKnownUsers.OwnerId,
+            ClientId = "client-id",
+            ClientSecret = "client-secret",
+            AccessToken = "old-access",
+            RefreshToken = "old-refresh",
+            ConnectedAtUtc = DateTime.UtcNow.AddHours(-1),
+        });
+        await db.SaveChangesAsync();
+        var settings = await db.SpotifySettings.SingleAsync();
+        var handler = new FakeHttpHandler(HttpStatusCode.OK,
+            """{"access_token":"stale-refresh-response","expires_in":3600,"refresh_token":"old-refresh"}""",
+            () =>
+            {
+                settings.AccessToken = "new-account-access";
+                settings.RefreshToken = "new-account-refresh";
+                settings.ConnectedAtUtc = settings.ConnectedAtUtc!.Value.AddMinutes(1);
+                db.SaveChanges();
+            });
+        var service = CreateService(db, handler);
+
+        var result = await service.RefreshAccessTokenAsync();
+
+        Assert.False(result.Success);
+        Assert.Equal("new-account-access", settings.AccessToken);
+        Assert.Equal("new-account-refresh", settings.RefreshToken);
+    }
+
+    [Fact]
     public async Task EnsureValidToken_NotConnected_DoesNotRefresh()
     {
         await using var db = CreateDb();

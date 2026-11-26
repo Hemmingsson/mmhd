@@ -164,6 +164,7 @@ public partial class SpotifyLibraryComparisonService(
         int total = 0, inLibrary = 0, possible = 0, notIn = 0, autoLiked = 0;
         const int batchSize = 50;
         var autoLikeEnabled = spotifyOptions.Value.AutoLikeMatchedSongs;
+        var autoLikeSongIds = new HashSet<int>();
 
         using var scope = scopeFactory.CreateScope();
         var db = scope.ServiceProvider.GetRequiredService<MusicHoarderDbContext>();
@@ -213,15 +214,21 @@ public partial class SpotifyLibraryComparisonService(
                     existingById[song.SpotifyId] = row;
                 }
             }
+            autoLikeSongIds.UnionWith(pageAutoLikeSongIds);
+        }
 
-            await db.SaveChangesAsync(ct);
+        if (!await collectionReads.IsSnapshotCurrentAsync(snapshot, ct))
+            return;
+        await db.SaveChangesAsync(ct);
 
-            if (pageAutoLikeSongIds.Count > 0)
-                autoLiked += await AutoLikeMatchedSongsAsync(db, ownerId, pageAutoLikeSongIds, now, ct);
-
+        if (autoLikeEnabled && autoLikeSongIds.Count > 0)
+        {
+            if (!await collectionReads.IsSnapshotCurrentAsync(snapshot, ct)) return;
+            autoLiked = await AutoLikeMatchedSongsAsync(db, ownerLookup.OwnerUserId, autoLikeSongIds, now, ct);
         }
 
         var ownerIdSync = ownerLookup.OwnerUserId;
+        if (!await collectionReads.IsSnapshotCurrentAsync(snapshot, ct)) return;
         var settings = await db.SpotifySettings
             .IgnoreQueryFilters()
             .FirstOrDefaultAsync(s => s.OwnerUserId == ownerIdSync, ct);

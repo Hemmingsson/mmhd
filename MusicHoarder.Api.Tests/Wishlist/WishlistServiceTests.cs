@@ -669,6 +669,44 @@ public class WishlistServiceTests
     }
 
     [Fact]
+    public async Task SyncSource_PlaylistAccountChangeDuringReadKeepsPreviouslyRecordedOrderAndChecksum()
+    {
+        await using var db = CreateDbContext();
+        var source = new WishlistSource
+        {
+            OwnerUserId = Owner,
+            SourceType = WishlistSourceType.Playlist,
+            SpotifyPlaylistId = "pl",
+            Name = "Road trip",
+            CreatedAtUtc = DateTime.UtcNow,
+        };
+        db.WishlistSources.Add(source);
+        await db.SaveChangesAsync();
+        var api = new FakeSpotifyApi
+        {
+            PlaylistTracks = [Track("old-a", "Old A"), Track("old-b", "Old B")],
+            Playlists = [new SpotifyPlaylistItem("pl", "Road trip", null, null, 2, null, "old-snapshot")],
+        };
+        await CreateService(db, api).SyncSourceAsync(Owner, source, default);
+        var originalOrder = await RecordedSpotifyIdsAsync(db, source.Id);
+        var originalChecksum = source.RemoteChecksum;
+        api.Playlists = [new SpotifyPlaylistItem("pl", "Road trip", null, null, 100, null, "new-snapshot")];
+        api.PlaylistTracksProvider = async (offset, limit, _) =>
+        {
+            if (offset > 0) api.AccountRevision = "new-account";
+            return new SpotifyPlaylistTracksResponse(100, offset, limit,
+                Enumerable.Range(0, Math.Min(limit, 100 - offset)).Select(i => Track($"new-{offset + i}", "New track")).ToArray());
+        };
+
+        var result = await CreateService(db, api).SyncSourceAsync(Owner, source, default);
+
+        Assert.Equal(0, result.Added);
+        Assert.Equal(originalOrder, await RecordedSpotifyIdsAsync(db, source.Id));
+        Assert.Equal(originalChecksum, source.RemoteChecksum);
+        Assert.Equal(2, await db.WishlistItems.IgnoreQueryFilters().CountAsync());
+    }
+
+    [Fact]
     public async Task SyncSource_PlaylistSkipsTrackPagesWhenSnapshotIsUnchanged()
     {
         await using var db = CreateDbContext();
@@ -1025,9 +1063,10 @@ public class WishlistServiceTests
         public List<SpotifyTrackItem> PlaylistTracks { get; set; } = [];
         public List<SpotifyPlaylistItem> Playlists { get; set; } = [];
         public int PlaylistTrackCalls { get; private set; }
+        public string? AccountRevision { get; set; } = "fake-account";
         public Func<int, int, CancellationToken, Task<SpotifyPlaylistTracksResponse>>? PlaylistTracksProvider { get; set; }
 
-        public Task<string?> GetAccountRevisionAsync(CancellationToken ct = default) => Task.FromResult<string?>("fake-account");
+        public Task<string?> GetAccountRevisionAsync(CancellationToken ct = default) => Task.FromResult(AccountRevision);
 
         public Task<SpotifyLikedSongsResponse> GetLikedSongsAsync(int offset = 0, int limit = 50, CancellationToken ct = default)
         {

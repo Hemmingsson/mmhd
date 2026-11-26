@@ -227,6 +227,7 @@ public class WishlistSyncBackgroundServiceTests
             ? new MusicHoarderDbContext(dbOptions)
             : new MusicHoarderDbContext(dbOptions, scopeUser));
         services.AddSingleton<ISpotifyApiService>(api);
+        services.AddSingleton(new SpotifyCollectionReadService(api, TimeProvider.System));
         services.AddSingleton<MusicHoarder.Api.Deezer.IDeezerCatalogService>(
             deezer ?? new MusicHoarder.Api.Tests.Deezer.FakeDeezerCatalogService());
         services.AddSingleton<MusicHoarder.Api.Discover.ISpotifyPlaylistArchive, MusicHoarder.Api.Tests.Discover.FakeSpotifyPlaylistArchive>();
@@ -280,6 +281,7 @@ public class WishlistSyncBackgroundServiceTests
 
     private sealed class FakeSpotifyApi : ISpotifyApiService
     {
+        public Task<string?> GetAccountRevisionAsync(CancellationToken ct = default) => Task.FromResult<string?>("wishlist-account");
         public List<SpotifyTrackItem> LikedSongs { get; set; } = [];
 
         public Task<SpotifyLikedSongsResponse> GetLikedSongsAsync(int offset = 0, int limit = 50, CancellationToken ct = default)

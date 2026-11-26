@@ -704,7 +704,8 @@ public static class ServiceCollectionExtensions
             var ownerLookup = sp.GetRequiredService<IOwnerLookupService>();
             var options = sp.GetRequiredService<IOptions<MusicEnricherOptions>>();
             return new SpotifyApiService(scopeFactory, oauthService, httpClient, cache, ownerLookup, options, logger,
-                sp.GetRequiredService<SpotifyRequestCoordinator>(), sp.GetRequiredService<TimeProvider>());
+                sp.GetRequiredService<SpotifyRequestCoordinator>(), sp.GetRequiredService<TimeProvider>(),
+                sp.GetRequiredService<IOptions<SpotifyOptions>>());
         });
         services.AddSingleton<SpotifyCollectionReadService>();
         services.AddSingleton<ISpotifyLibraryComparisonService>(sp =>

@@ -41,7 +41,9 @@ public class SpotifySettings
         AccessToken = accessToken;
         RefreshToken = refreshToken;
         TokenExpiresAtUtc = DateTime.UtcNow.AddSeconds(expiresInSeconds);
-        ConnectedAtUtc ??= DateTime.UtcNow;
+        // Authorization-code exchanges establish a new connection session. Refreshes use
+        // UpdateAccessToken and deliberately leave this identity timestamp alone.
+        ConnectedAtUtc = DateTime.UtcNow;
     }
 
     public void UpdateAccessToken(string accessToken, int expiresInSeconds, string? newRefreshToken = null)

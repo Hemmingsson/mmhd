@@ -158,8 +158,8 @@ public class SpotifyOAuthService(
             if (tokenResponse is null)
                 return new SpotifyTokenResult(false, "Failed to parse refresh token response.");
 
-            await MutateSettingsAsync(s =>
-                s.UpdateAccessToken(tokenResponse.AccessToken, tokenResponse.ExpiresIn, tokenResponse.RefreshToken), ct);
+            if (!await UpdateRefreshedTokensIfCurrentAsync(settings.RefreshToken, settings.ConnectedAtUtc, tokenResponse, ct))
+                return new SpotifyTokenResult(false, "Spotify connection changed during token refresh.");
 
             logger.LogInformation("Spotify access token refreshed successfully");
             return new SpotifyTokenResult(true);
@@ -293,6 +293,24 @@ public class SpotifyOAuthService(
 
         mutate(settings);
         await db.SaveChangesAsync(ct);
+    }
+
+    private async Task<bool> UpdateRefreshedTokensIfCurrentAsync(
+        string expectedRefreshToken, DateTime? expectedConnectedAtUtc, SpotifyTokenResponse tokens, CancellationToken ct)
+    {
+        using var scope = scopeFactory.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<MusicHoarderDbContext>();
+        var ownerId = ownerLookup.OwnerUserId;
+        var settings = await db.SpotifySettings.IgnoreQueryFilters()
+            .FirstOrDefaultAsync(s => s.OwnerUserId == ownerId, ct);
+        if (settings is null
+            || !string.Equals(settings.RefreshToken, expectedRefreshToken, StringComparison.Ordinal)
+            || settings.ConnectedAtUtc != expectedConnectedAtUtc)
+            return false;
+
+        settings.UpdateAccessToken(tokens.AccessToken, tokens.ExpiresIn, tokens.RefreshToken);
+        await db.SaveChangesAsync(ct);
+        return true;
     }
 
     private static string DescribeTokenError(System.Net.HttpStatusCode statusCode, string body, string fallback)

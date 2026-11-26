@@ -9,7 +9,8 @@ public sealed record SpotifyCollectionSnapshot(
     bool IsComplete,
     string? SnapshotId,
     bool IsUnchanged = false,
-    int Total = 0);
+    int Total = 0,
+    string? AccountRevision = null);
 
 /// <summary>
 /// Shares bounded, owner-scoped collection reads between the wishlist, library comparison and export jobs.
@@ -78,6 +79,16 @@ public sealed class SpotifyCollectionReadService(ISpotifyApiService spotify, Tim
             entries.TryRemove(key, out _);
     }
 
+    /// <summary>Rechecks the identity captured by a returned snapshot immediately before a consumer publishes it.</summary>
+    public async Task<bool> IsSnapshotCurrentAsync(SpotifyCollectionSnapshot snapshot, CancellationToken ct = default)
+    {
+        return await IsAccountRevisionCurrentAsync(snapshot.AccountRevision, ct);
+    }
+
+    public async Task<bool> IsAccountRevisionCurrentAsync(string? expected, CancellationToken ct = default) =>
+        expected is not null
+        && string.Equals(await spotify.GetAccountRevisionAsync(ct), expected, StringComparison.Ordinal);
+
     /// <summary>Returns only this owner's resumable collection work; no remote Spotify calls are made.</summary>
     public SpotifyCollectionReadHealth GetHealth(Guid ownerId, string? accountRevision)
     {
@@ -104,6 +115,8 @@ public sealed class SpotifyCollectionReadService(ISpotifyApiService spotify, Tim
         string? knownSnapshotId,
         CancellationToken ct)
     {
+        if (accountRevision is null)
+            return new(Array.Empty<SpotifyTrackItem>(), false, null, AccountRevision: null);
         string? version = null;
         ReadGate gate;
         lock (gatesLock)
@@ -126,27 +139,36 @@ public sealed class SpotifyCollectionReadService(ISpotifyApiService spotify, Tim
             }
             if (maxPages is not null) entry = null;
             if (entry?.NextEligibleAt is { } next && next > now)
-                return new(Array.Empty<SpotifyTrackItem>(), false, entry.SnapshotId, Total: entry.Total);
+            {
+                if (!await IsRevisionCurrentAsync(accountRevision, ct)) return Changed(key, accountRevision, entry.Total);
+                return new(Array.Empty<SpotifyTrackItem>(), false, entry.SnapshotId, Total: entry.Total, AccountRevision: accountRevision);
+            }
 
             if (readVersion is not null)
             {
                 try
                 {
                     version = await readVersion(ct);
+                    if (!await IsRevisionCurrentAsync(accountRevision, ct)) return Changed(key, accountRevision);
                 }
                 catch (SpotifyRateLimitException ex)
                 {
+                    if (!await IsRevisionCurrentAsync(accountRevision, ct)) return Changed(key, accountRevision);
                     StoreDeferred(key, entry?.SnapshotId, entry?.Items ?? [], entry?.Total ?? 0, entry?.NextOffset ?? 0, maxPages, ex.RetryAfter);
-                    return new(Array.Empty<SpotifyTrackItem>(), false, entry?.SnapshotId, Total: entry?.Total ?? 0);
+                    return new(Array.Empty<SpotifyTrackItem>(), false, entry?.SnapshotId, Total: entry?.Total ?? 0, AccountRevision: accountRevision);
                 }
             }
 
             if (knownSnapshotId is not null && string.Equals(knownSnapshotId, SnapshotFingerprint(accountRevision, version), StringComparison.Ordinal))
-                return new(Array.Empty<SpotifyTrackItem>(), true, version, IsUnchanged: true);
+                return await IsRevisionCurrentAsync(accountRevision, ct)
+                    ? new(Array.Empty<SpotifyTrackItem>(), true, version, IsUnchanged: true, AccountRevision: accountRevision)
+                    : Changed(key, accountRevision);
 
             if (version is not null && entry is { Complete: true } && entry.ExpiresAt > time.GetUtcNow()
                 && string.Equals(entry.SnapshotId, version, StringComparison.Ordinal))
-                return new(entry.Items.ToArray(), true, version, Total: entry.Total);
+                return await IsRevisionCurrentAsync(accountRevision, ct)
+                    ? new(entry.Items.ToArray(), true, version, Total: entry.Total, AccountRevision: accountRevision)
+                    : Changed(key, accountRevision, entry.Total);
 
             if (entry is null || !string.Equals(entry.SnapshotId, version, StringComparison.Ordinal))
                 entry = new Entry(version, [], 0, 0, false, time.GetUtcNow() + PartialTtl);
@@ -163,6 +185,7 @@ public sealed class SpotifyCollectionReadService(ISpotifyApiService spotify, Tim
                 if (offset > 0 && version is null)
                 {
                     var verifiedPage = await readPage(0, ct);
+                    if (!await IsRevisionCurrentAsync(accountRevision, ct)) return Changed(key, accountRevision);
                     firstPage = verifiedPage.Items;
                     if (entry.Total != verifiedPage.Total || !SameIds(items.Take(Math.Min(50, items.Count)), firstPage))
                     {
@@ -173,7 +196,7 @@ public sealed class SpotifyCollectionReadService(ISpotifyApiService spotify, Tim
                     }
                     else if (entry.Complete && entry.ExpiresAt > time.GetUtcNow())
                     {
-                        return new(entry.Items.ToArray(), true, null, Total: entry.Total);
+                        return new(entry.Items.ToArray(), true, null, Total: entry.Total, AccountRevision: accountRevision);
                     }
                 }
                 // An accepted final page may still be awaiting the closing version check after a 429.
@@ -181,10 +204,11 @@ public sealed class SpotifyCollectionReadService(ISpotifyApiService spotify, Tim
                 {
                     ct.ThrowIfCancellationRequested();
                     var page = await readPage(offset, ct);
+                    if (!await IsRevisionCurrentAsync(accountRevision, ct)) return Changed(key, accountRevision, page.Total);
                     if (page.Items.Count == 0 && !(offset == 0 && page.Total == 0))
-                        return new(items.ToArray(), false, version, Total: page.Total);
+                        return new(items.ToArray(), false, version, Total: page.Total, AccountRevision: accountRevision);
                     if (page.NextOffset <= offset)
-                        return new(items.ToArray(), false, version, Total: page.Total);
+                        return new(items.ToArray(), false, version, Total: page.Total, AccountRevision: accountRevision);
                     if (offset == 0) firstPage = page.Items.ToArray();
                     items.AddRange(page.Items);
                     total = page.Total;
@@ -192,20 +216,26 @@ public sealed class SpotifyCollectionReadService(ISpotifyApiService spotify, Tim
                     pages++;
                     if (offset >= total) break;
                     if (maxPages is { } cap && pages >= cap)
-                        return new(items.ToArray(), false, version, Total: total);
+                        return new(items.ToArray(), false, version, Total: total, AccountRevision: accountRevision);
                 }
-                if (readVersion is not null && !string.Equals(await readVersion(ct), version, StringComparison.Ordinal))
+                if (readVersion is not null)
                 {
-                    entries.TryRemove(key, out _);
-                    return new(Array.Empty<SpotifyTrackItem>(), false, version, Total: total);
+                    var closingVersion = await readVersion(ct);
+                    if (!await IsRevisionCurrentAsync(accountRevision, ct)) return Changed(key, accountRevision, total);
+                    if (!string.Equals(closingVersion, version, StringComparison.Ordinal))
+                    {
+                        entries.TryRemove(key, out _);
+                        return new(Array.Empty<SpotifyTrackItem>(), false, version, Total: total, AccountRevision: accountRevision);
+                    }
                 }
                 if (version is null && firstPage is not null)
                 {
                     var currentFirstPage = await readPage(0, ct);
+                    if (!await IsRevisionCurrentAsync(accountRevision, ct)) return Changed(key, accountRevision, total);
                     if (currentFirstPage.Total != total || !SameIds(firstPage, currentFirstPage.Items))
                     {
                         entries.TryRemove(key, out _);
-                        return new(Array.Empty<SpotifyTrackItem>(), false, null, Total: total);
+                        return new(Array.Empty<SpotifyTrackItem>(), false, null, Total: total, AccountRevision: accountRevision);
                     }
                 }
                 var completeTtl = version is null ? VersionlessCompleteTtl : VersionedCompleteTtl;
@@ -213,13 +243,18 @@ public sealed class SpotifyCollectionReadService(ISpotifyApiService spotify, Tim
                 if (items.Count <= MaxCachedTracks) entries[key] = completed;
                 else entries.TryRemove(key, out _);
                 Trim();
-                return new(items.ToArray(), true, version, Total: total);
+                return new(items.ToArray(), true, version, Total: total, AccountRevision: accountRevision);
             }
             catch (SpotifyRateLimitException ex)
             {
+                if (!await IsRevisionCurrentAsync(accountRevision, ct)) return Changed(key, accountRevision, total);
                 StoreDeferred(key, version, items, total, offset, maxPages, ex.RetryAfter);
-                return new(items.ToArray(), false, version, Total: total);
+                return new(items.ToArray(), false, version, Total: total, AccountRevision: accountRevision);
             }
+        }
+        catch (SpotifyAccountChangedException)
+        {
+            return Changed(key, accountRevision);
         }
         finally
         {
@@ -233,6 +268,15 @@ public sealed class SpotifyCollectionReadService(ISpotifyApiService spotify, Tim
                 }
             }
         }
+    }
+
+    private async Task<bool> IsRevisionCurrentAsync(string expected, CancellationToken ct) =>
+        string.Equals(await spotify.GetAccountRevisionAsync(ct), expected, StringComparison.Ordinal);
+
+    private SpotifyCollectionSnapshot Changed(string key, string expected, int total = 0)
+    {
+        entries.TryRemove(key, out _);
+        return new(Array.Empty<SpotifyTrackItem>(), false, null, Total: total, AccountRevision: expected);
     }
 
     private void Trim()
