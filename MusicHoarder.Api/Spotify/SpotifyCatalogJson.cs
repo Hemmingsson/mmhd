@@ -145,41 +145,98 @@ internal static class SpotifyCatalogJson
         }
     }
 
-    /// <summary>A <c>type=album</c> search body's hits with every credited artist, type, date and cover.</summary>
-    internal static IReadOnlyList<SpotifyArtistAlbum> ParseArtistAlbums(string json)
+    /// <summary>One page of <c>GET /v1/artists/{id}/albums</c>, with its optional next-page URL.</summary>
+    internal sealed record SpotifyArtistAlbumsPage(IReadOnlyList<SpotifyArtistAlbum> Items, string? NextUrl);
+
+    /// <summary>
+    /// A <c>type=artist</c> search body's hits with ids and follower counts. Returns <c>null</c> on invalid
+    /// JSON or a missing <c>artists.items</c> array so callers can tell a broken reply from an empty search.
+    /// </summary>
+    internal static IReadOnlyList<SpotifyArtistSearchHit>? ParseArtistSearchHits(string json)
     {
         try
         {
             using var doc = JsonDocument.Parse(json);
-            if (!doc.RootElement.TryGetProperty("albums", out var albums) ||
-                !albums.TryGetProperty("items", out var items) || items.ValueKind != JsonValueKind.Array)
-                return [];
+            if (doc.RootElement.ValueKind != JsonValueKind.Object ||
+                !doc.RootElement.TryGetProperty("artists", out var artists) || artists.ValueKind != JsonValueKind.Object ||
+                !artists.TryGetProperty("items", out var items) || items.ValueKind != JsonValueKind.Array)
+                return null;
 
-            static string? Str(JsonElement e, string name) =>
-                e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
-
-            var result = new List<SpotifyArtistAlbum>();
+            var result = new List<SpotifyArtistSearchHit>();
             foreach (var item in items.EnumerateArray())
             {
-                if (item.ValueKind != JsonValueKind.Object || Str(item, "id") is not { } id) continue;
-                var artists = new List<string>();
-                if (item.TryGetProperty("artists", out var arr) && arr.ValueKind == JsonValueKind.Array)
-                    foreach (var a in arr.EnumerateArray())
-                        if (a.ValueKind == JsonValueKind.Object && Str(a, "name") is { } an)
-                            artists.Add(an);
-                string? image = null;
-                if (item.TryGetProperty("images", out var images) && images.ValueKind == JsonValueKind.Array)
-                    foreach (var img in images.EnumerateArray())
-                        if (img.ValueKind == JsonValueKind.Object && Str(img, "url") is { } u) { image = u; break; }
-                result.Add(new SpotifyArtistAlbum(id, Str(item, "name"), artists, Str(item, "album_type"), Str(item, "release_date"), image));
+                if (item.ValueKind != JsonValueKind.Object) continue;
+                var id = Str(item, "id");
+                if (string.IsNullOrWhiteSpace(id)) continue;
+
+                var followers = 0;
+                if (item.TryGetProperty("followers", out var followersEl) && followersEl.ValueKind == JsonValueKind.Object &&
+                    followersEl.TryGetProperty("total", out var totalEl) && totalEl.ValueKind == JsonValueKind.Number &&
+                    totalEl.TryGetInt32(out var total))
+                {
+                    followers = total;
+                }
+
+                result.Add(new SpotifyArtistSearchHit(id, Str(item, "name"), followers, FirstImageUrl(item)));
             }
 
             return result;
         }
         catch (JsonException)
         {
-            return [];
+            return null;
         }
+    }
+
+    /// <summary>
+    /// One page of <c>GET /v1/artists/{id}/albums</c>. Returns <c>null</c> on invalid JSON or a missing
+    /// <c>items</c> array so callers can distinguish a broken reply from an artist with no releases.
+    /// </summary>
+    internal static SpotifyArtistAlbumsPage? ParseArtistAlbumsPage(string json)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(json);
+            if (doc.RootElement.ValueKind != JsonValueKind.Object ||
+                !doc.RootElement.TryGetProperty("items", out var items) || items.ValueKind != JsonValueKind.Array)
+                return null;
+
+            var result = new List<SpotifyArtistAlbum>();
+            foreach (var item in items.EnumerateArray())
+            {
+                if (item.ValueKind != JsonValueKind.Object) continue;
+                var id = Str(item, "id");
+                if (string.IsNullOrWhiteSpace(id)) continue;
+
+                var artists = new List<string>();
+                if (item.TryGetProperty("artists", out var arr) && arr.ValueKind == JsonValueKind.Array)
+                    foreach (var a in arr.EnumerateArray())
+                        if (a.ValueKind == JsonValueKind.Object && Str(a, "name") is { } an)
+                            artists.Add(an);
+
+                var albumType = Str(item, "album_type") ?? Str(item, "album_group");
+                result.Add(new SpotifyArtistAlbum(id, Str(item, "name"), artists, albumType, Str(item, "release_date"), FirstImageUrl(item)));
+            }
+
+            var nextUrl = Str(doc.RootElement, "next");
+            return new SpotifyArtistAlbumsPage(result, string.IsNullOrWhiteSpace(nextUrl) ? null : nextUrl);
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+
+    private static string? Str(JsonElement e, string name) =>
+        e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
+
+    private static string? FirstImageUrl(JsonElement e)
+    {
+        if (e.TryGetProperty("images", out var images) && images.ValueKind == JsonValueKind.Array)
+            foreach (var img in images.EnumerateArray())
+                if (img.ValueKind == JsonValueKind.Object && Str(img, "url") is { } url)
+                    return url;
+        return null;
     }
 
     /// <summary>A <c>type=artist</c> search body's hits, each with its first (largest) image.</summary>

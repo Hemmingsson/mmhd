@@ -167,6 +167,12 @@ describe('joint artist API helpers', () => {
       '/api/mh/api/catalog/joint/artist?source=spotify&name=Daft+Punk',
       expect.any(Object)
     );
+
+    await fetchJointArtistSection('deezer', 'X', 42);
+    expect(fetch).toHaveBeenCalledWith(
+      '/api/mh/api/catalog/joint/artist?source=deezer&name=X&artistId=42',
+      expect.any(Object)
+    );
   });
 
   it('queueSpotifyAlbum posts artist, albumIds, and kind in-app', async () => {

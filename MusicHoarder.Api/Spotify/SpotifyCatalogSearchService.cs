@@ -87,34 +87,92 @@ public sealed class SpotifyCatalogSearchService(
         return json is null ? [] : SpotifyCatalogJson.ParseAlbumCandidates(json);
     }
 
-    public async Task<IReadOnlyList<SpotifyArtistAlbum>?> SearchArtistAlbumsAsync(string clientId, string clientSecret, string artist, CancellationToken ct = default)
+    public async Task<IReadOnlyList<SpotifyArtistSearchHit>?> SearchArtistsAsync(
+        string clientId,
+        string clientSecret,
+        string query,
+        CancellationToken ct = default)
     {
-        if (string.IsNullOrWhiteSpace(artist)) return [];
+        if (string.IsNullOrWhiteSpace(query)) return [];
+
         var opts = options.Value;
-        var limit = Math.Clamp(opts.SpotifyApiSearchLimit, 1, 50);
-        var market = string.IsNullOrWhiteSpace(opts.SpotifyApiMarket) ? null : opts.SpotifyApiMarket.Trim();
-        var clean = artist.Trim().Replace("\"", "");
-        var cacheKey = BuildArtistAlbumsCacheKey(clean, limit, market);
-        if (cache.TryGetValue(cacheKey, out IReadOnlyList<SpotifyArtistAlbum>? cached) && cached is not null)
+        var clean = query.Trim();
+        var cacheKey = BuildArtistSearchCacheKey(clean);
+        if (cache.TryGetValue(cacheKey, out IReadOnlyList<SpotifyArtistSearchHit>? cached) && cached is not null)
             return cached;
 
-        var q = Uri.EscapeDataString($"artist:\"{clean}\"");
-        var url = $"{ApiSearchUrl}?q={q}&type=album&limit={limit}";
-        if (market is not null)
-            url += $"&market={Uri.EscapeDataString(market)}";
-
+        var url = $"{ApiSearchUrl}?q={Uri.EscapeDataString(clean)}&type=artist&limit=10";
         var json = await api.GetJsonAsync(clientId, clientSecret, url, ct);
         if (json is null) return null;
 
-        var albums = SpotifyCatalogJson.ParseArtistAlbums(json);
+        var hits = SpotifyCatalogJson.ParseArtistSearchHits(json);
+        if (hits is null) return null;
+
         cache.Set(
             cacheKey,
-            albums,
+            hits,
             new MemoryCacheEntryOptions
             {
                 AbsoluteExpirationRelativeToNow = TimeSpan.FromMinutes(Math.Max(1, opts.SpotifyApiSearchCacheMinutes))
             });
-        return albums;
+        return hits;
+    }
+
+    public async Task<IReadOnlyList<SpotifyArtistAlbum>?> GetArtistAlbumsAsync(
+        string clientId,
+        string clientSecret,
+        string spotifyArtistId,
+        CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(spotifyArtistId)) return null;
+
+        var opts = options.Value;
+        var id = spotifyArtistId.Trim();
+        var market = string.IsNullOrWhiteSpace(opts.SpotifyApiMarket) ? null : opts.SpotifyApiMarket.Trim();
+        var cacheKey = BuildArtistAlbumsCacheKey(id, market);
+        if (cache.TryGetValue(cacheKey, out IReadOnlyList<SpotifyArtistAlbum>? cached) && cached is not null)
+            return cached;
+
+        const int pageSize = 50;
+        const int maxPages = 4;
+        const int maxItems = 200;
+
+        var url = $"https://api.spotify.com/v1/artists/{Uri.EscapeDataString(id)}/albums?include_groups=album,single,compilation&limit={pageSize}";
+        if (market is not null)
+            url += $"&market={Uri.EscapeDataString(market)}";
+
+        var all = new List<SpotifyArtistAlbum>();
+        for (var pageIndex = 0; pageIndex < maxPages && !string.IsNullOrEmpty(url) && all.Count < maxItems; pageIndex++)
+        {
+            var json = await api.GetJsonAsync(clientId, clientSecret, url, ct);
+            if (json is null) return null;
+
+            var page = SpotifyCatalogJson.ParseArtistAlbumsPage(json);
+            if (page is null) return null;
+
+            var remaining = maxItems - all.Count;
+            if (page.Items.Count <= remaining)
+                all.AddRange(page.Items);
+            else
+                all.AddRange(page.Items.Take(remaining));
+
+            if (page.Items.Count == 0 || string.IsNullOrWhiteSpace(page.NextUrl) || all.Count >= maxItems)
+                break;
+
+            if (!IsSpotifyApiUrl(page.NextUrl) || string.Equals(page.NextUrl, url, StringComparison.Ordinal))
+                return null;
+
+            url = page.NextUrl;
+        }
+
+        cache.Set(
+            cacheKey,
+            (IReadOnlyList<SpotifyArtistAlbum>)all,
+            new MemoryCacheEntryOptions
+            {
+                AbsoluteExpirationRelativeToNow = TimeSpan.FromMinutes(Math.Max(1, opts.SpotifyApiSearchCacheMinutes))
+            });
+        return all;
     }
 
     public async Task<IReadOnlyList<SpotifyArtistCandidate>> SearchArtistCandidatesAsync(string clientId, string clientSecret, string name, CancellationToken ct = default)
@@ -152,6 +210,11 @@ public sealed class SpotifyCatalogSearchService(
         return genres;
     }
 
+    private static bool IsSpotifyApiUrl(string url) =>
+        Uri.TryCreate(url, UriKind.Absolute, out var uri)
+        && uri.Scheme == Uri.UriSchemeHttps
+        && string.Equals(uri.Host, "api.spotify.com", StringComparison.OrdinalIgnoreCase);
+
     private static string BuildSearchCacheKey(string query, int limit, string? market)
     {
         var raw = $"{limit}|{market ?? ""}|{query}";
@@ -159,9 +222,15 @@ public sealed class SpotifyCatalogSearchService(
         return $"spotify_catalog_search:{hash}";
     }
 
-    private static string BuildArtistAlbumsCacheKey(string artist, int limit, string? market)
+    private static string BuildArtistSearchCacheKey(string query)
     {
-        var raw = $"{limit}|{market ?? ""}|{artist}";
+        var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(query)));
+        return $"spotify_artist_search:{hash}";
+    }
+
+    private static string BuildArtistAlbumsCacheKey(string artistId, string? market)
+    {
+        var raw = $"{market ?? ""}|{artistId}";
         var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(raw)));
         return $"spotify_artist_albums:{hash}";
     }
