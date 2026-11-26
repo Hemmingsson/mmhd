@@ -16,12 +16,13 @@ namespace MusicHoarder.Api.Spotify;
 /// </summary>
 public sealed class SpotifyRequestCoordinator(IOptions<MusicEnricherOptions> options, TimeProvider time)
 {
-    private static readonly Random Jitter = new();
     private static readonly Meter Meter = new("MusicHoarder.Spotify");
     private static readonly Counter<long> Attempts = Meter.CreateCounter<long>("spotify.webapi.attempts");
     private static readonly Counter<long> Responses = Meter.CreateCounter<long>("spotify.webapi.responses");
     private static readonly UpDownCounter<long> Waiting = Meter.CreateUpDownCounter<long>("spotify.webapi.waiting");
     private static readonly UpDownCounter<long> InFlight = Meter.CreateUpDownCounter<long>("spotify.webapi.in_flight");
+    private static readonly Counter<long> RateLimited = Meter.CreateCounter<long>("spotify.webapi.rate_limited");
+    private static readonly Histogram<double> RetryAfter = Meter.CreateHistogram<double>("spotify.webapi.retry_after", "s");
     private readonly SemaphoreSlim _queue = new(1, 1);
     private readonly object _gate = new();
     private DateTimeOffset _nextPermit;
@@ -101,14 +102,15 @@ public sealed class SpotifyRequestCoordinator(IOptions<MusicEnricherOptions> opt
 
     public async Task<TimeSpan> RegisterRateLimitAsync(HttpResponseMessage response, string endpoint, string authPath, CancellationToken ct)
     {
-        var retry = RetryAfterHeader.Read(response, time.GetUtcNow()) ?? TimeSpan.FromSeconds(5);
+        var now = time.GetUtcNow();
+        var retry = ReadRetryDelay(response, now);
+        var until = now + retry;
         var reason = await ReadReasonAsync(response, ct);
-        var until = time.GetUtcNow() + retry;
         lock (_gate)
         {
             if (until > _cooldownUntil) { _cooldownUntil = until; _cooldownReason = reason ?? "rate_limit"; }
         }
-        Meter.CreateCounter<long>("spotify.webapi.rate_limited").Add(1,
+        RateLimited.Add(1,
             new KeyValuePair<string, object?>("auth_path", authPath),
             new KeyValuePair<string, object?>("endpoint", endpoint),
             new KeyValuePair<string, object?>("reason", reason ?? "rate_limit"));
@@ -116,7 +118,30 @@ public sealed class SpotifyRequestCoordinator(IOptions<MusicEnricherOptions> opt
     }
 
     /// <summary>Positive-only jitter: never retries before Spotify's complete Retry-After.</summary>
-    public TimeSpan AddRetryJitter(TimeSpan retryAfter) => retryAfter + TimeSpan.FromMilliseconds(Jitter.Next(0, 251));
+    public TimeSpan AddRetryJitter(TimeSpan retryAfter)
+    {
+        var jitter = TimeSpan.FromMilliseconds(Random.Shared.Next(0, 251));
+        return retryAfter > TimeSpan.MaxValue - jitter ? TimeSpan.MaxValue : retryAfter + jitter;
+    }
+
+    private static TimeSpan ReadRetryDelay(HttpResponseMessage response, DateTimeOffset now)
+    {
+        TimeSpan? parsed;
+        try
+        {
+            parsed = RetryAfterHeader.Read(response, now);
+        }
+        catch (Exception ex) when (ex is FormatException or OverflowException or ArgumentOutOfRangeException)
+        {
+            parsed = null;
+        }
+
+        var retry = parsed is { } delay && delay > TimeSpan.Zero ? delay : TimeSpan.FromSeconds(5);
+        // Preserve long waits without overflowing DateTimeOffset. An unrepresentable deadline
+        // stays blocked until the latest representable instant, rather than retrying immediately.
+        var remaining = DateTimeOffset.MaxValue - now;
+        return retry > remaining ? remaining : retry;
+    }
 
     public void RecordResponse(HttpResponseMessage response, string endpoint, string authPath, string? reason = null, TimeSpan? retryAfter = null)
     {
@@ -126,7 +151,7 @@ public sealed class SpotifyRequestCoordinator(IOptions<MusicEnricherOptions> opt
             new KeyValuePair<string, object?>("status", (int)response.StatusCode),
             new KeyValuePair<string, object?>("reason", reason ?? "none"));
         if (retryAfter is { } delay)
-            Meter.CreateHistogram<double>("spotify.webapi.retry_after", "s").Record(delay.TotalSeconds,
+            RetryAfter.Record(delay.TotalSeconds,
                 new KeyValuePair<string, object?>("auth_path", authPath),
                 new KeyValuePair<string, object?>("endpoint", endpoint));
     }
@@ -155,7 +180,8 @@ public sealed class SpotifyRequestCoordinator(IOptions<MusicEnricherOptions> opt
                 ? value : null;
             return parsed is "QUOTA_EXCEEDED" or "RATE_LIMITED" ? parsed : null;
         }
-        catch { return null; }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+        catch (Exception ex) when (ex is JsonException or InvalidOperationException or IOException) { return null; }
     }
 }
 

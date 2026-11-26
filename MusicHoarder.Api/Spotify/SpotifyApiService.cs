@@ -5,6 +5,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.Options;
 using MusicHoarder.Api.Auth;
+using MusicHoarder.Api.Enrichment;
 using MusicHoarder.Api.Options;
 using MusicHoarder.Api.Persistence;
 using MusicHoarder.Api.RateLimiting;
@@ -119,7 +120,7 @@ public class SpotifyApiService(
         for (var attempt = 0; attempt <= MaxRetries; attempt++)
         {
             var endpoint = EndpointFamily(url);
-            using var permit = await coordinator.AcquireAsync("owner_oauth", endpoint, ct);
+            using var permit = await AcquireAccountPermitAsync(endpoint, ct);
             using var request = new HttpRequestMessage(HttpMethod.Get, url);
             request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", accessToken);
 
@@ -181,6 +182,19 @@ public class SpotifyApiService(
         }
 
         throw new SpotifyRateLimitException(TimeSpan.Zero);
+    }
+
+    private async Task<SpotifyAttemptLease> AcquireAccountPermitAsync(string endpoint, CancellationToken ct)
+    {
+        try
+        {
+            return await coordinator.AcquireAsync("owner_oauth", endpoint, ct);
+        }
+        catch (ProviderRateLimitedException ex)
+        {
+            // Deferral before a wire request has the same account contract as a Spotify 429.
+            throw new SpotifyRateLimitException(ex.RetryAfter);
+        }
     }
 
     private static string EndpointFamily(string url)
