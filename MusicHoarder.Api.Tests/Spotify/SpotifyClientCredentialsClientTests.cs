@@ -163,7 +163,7 @@ public class SpotifyClientCredentialsClientTests
         var cache = new SpotifyCatalogResponseCache(TimeProvider.System);
         var paddedJson = "{\"v\":\"" + new string('x', SpotifyCatalogResponseCache.MaxEntryBytes - 8) + "\"}";
         Assert.Equal(SpotifyCatalogResponseCache.MaxEntryBytes, Encoding.UTF8.GetByteCount(paddedJson));
-        for (var i = 0; i < SpotifyCatalogResponseCache.MaxBytes / SpotifyCatalogResponseCache.MaxEntryBytes + 1; i++)
+        for (var i = 0; i < SpotifyCatalogResponseCache.MaxBytes / (2 * paddedJson.Length) + 1; i++)
         {
             var key = $"large-{i}";
             await cache.GetOrCreateAsync(key, _ => Task.FromResult<string?>(paddedJson), CancellationToken.None);
@@ -171,6 +171,49 @@ public class SpotifyClientCredentialsClientTests
         var calls = 0;
         await cache.GetOrCreateAsync("large-0", _ => { calls++; return Task.FromResult<string?>(paddedJson); }, CancellationToken.None);
         Assert.Equal(1, calls);
+    }
+
+    [Fact]
+    public async Task CatalogCache_SaturatedKeysWaitThenCoalesceAndCache()
+    {
+        var cache = new SpotifyCatalogResponseCache(TimeProvider.System);
+        var release = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var admitted = Enumerable.Range(0, SpotifyCatalogResponseCache.MaxInflight)
+            .Select(i => cache.GetOrCreateAsync("held-" + i, _ => release.Task, CancellationToken.None)).ToArray();
+        var overflowCalls = 0;
+        Task<string?> Overflow(CancellationToken _) { Interlocked.Increment(ref overflowCalls); return Task.FromResult<string?>("{}"); }
+        var first = cache.GetOrCreateAsync("overflow", Overflow, CancellationToken.None);
+        var second = cache.GetOrCreateAsync("overflow", Overflow, CancellationToken.None);
+        try
+        {
+            Assert.Equal(0, overflowCalls);
+            Assert.False(first.IsCompleted);
+        }
+        finally { release.TrySetResult("{}"); }
+        await Task.WhenAll(admitted).WaitAsync(TimeSpan.FromSeconds(5));
+        await Task.WhenAll(first, second).WaitAsync(TimeSpan.FromSeconds(5));
+        await cache.GetOrCreateAsync("overflow", Overflow, CancellationToken.None);
+        Assert.Equal(1, overflowCalls);
+    }
+
+    [Fact]
+    public async Task CatalogCache_CancelledAdmissionNeverStartsFactory()
+    {
+        var cache = new SpotifyCatalogResponseCache(TimeProvider.System);
+        var release = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var admitted = Enumerable.Range(0, SpotifyCatalogResponseCache.MaxInflight)
+            .Select(i => cache.GetOrCreateAsync("held-" + i, _ => release.Task, CancellationToken.None)).ToArray();
+        var calls = 0;
+        using var cancellation = new CancellationTokenSource();
+        var waiting = cache.GetOrCreateAsync("cancelled", _ => { calls++; return Task.FromResult<string?>("{}"); }, cancellation.Token);
+        cancellation.Cancel();
+        try
+        {
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => waiting);
+            Assert.Equal(0, calls);
+        }
+        finally { release.TrySetResult("{}"); }
+        await Task.WhenAll(admitted).WaitAsync(TimeSpan.FromSeconds(5));
     }
 
     [Fact]

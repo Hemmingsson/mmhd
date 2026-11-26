@@ -17,7 +17,8 @@ public sealed class SpotifyCatalogResponseCache(TimeProvider time)
     private readonly Dictionary<string, Entry> _entries = new(StringComparer.Ordinal);
     private readonly LinkedList<string> _lru = new();
     private readonly Dictionary<string, TaskCompletionSource<string?>> _inflight = new(StringComparer.Ordinal);
-    private int _bytes;
+    private long _bytes;
+    private TaskCompletionSource _capacityChanged = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     /// <summary>Build an opaque key; neither URL nor credential material is retained as a cache key.</summary>
     public static string CreateKey(string clientId, string clientSecret, string url)
@@ -29,43 +30,48 @@ public sealed class SpotifyCatalogResponseCache(TimeProvider time)
         return Convert.ToHexString(hash.GetHashAndReset());
     }
 
-    public Task<string?> GetOrCreateAsync(
+    public async Task<string?> GetOrCreateAsync(
         string key,
         Func<CancellationToken, Task<string?>> factory,
         CancellationToken cancellationToken)
     {
-        cancellationToken.ThrowIfCancellationRequested();
-        TaskCompletionSource<string?>? completion = null;
-        Task<string?> shared;
-        var start = false;
-        var bypass = false;
-        lock (_gate)
+        while (true)
         {
-            if (TryRead(key, out var value)) return Task.FromResult<string?>(value);
-            if (_inflight.TryGetValue(key, out completion))
-                shared = completion.Task;
-            else if (_inflight.Count < MaxInflight)
+            cancellationToken.ThrowIfCancellationRequested();
+            TaskCompletionSource<string?>? completion = null;
+            Task<string?>? shared = null;
+            Task? capacity = null;
+            var start = false;
+            lock (_gate)
             {
-                completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
-                _ = completion.Task.ContinueWith(
-                    static task => _ = task.Exception,
-                    CancellationToken.None,
-                    TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
-                    TaskScheduler.Default);
-                _inflight.Add(key, completion);
-                shared = completion.Task;
-                start = true;
+                if (TryRead(key, out var value)) return value;
+                if (_inflight.TryGetValue(key, out completion))
+                    shared = completion.Task;
+                else if (_inflight.Count < MaxInflight)
+                {
+                    completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
+                    _ = completion.Task.ContinueWith(
+                        static task => _ = task.Exception,
+                        CancellationToken.None,
+                        TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
+                        TaskScheduler.Default);
+                    _inflight.Add(key, completion);
+                    shared = completion.Task;
+                    start = true;
+                }
+                else
+                    capacity = _capacityChanged.Task;
             }
-            else
-            {
-                shared = Task.FromResult<string?>(null);
-                bypass = true;
-            }
-        }
 
-        if (bypass) return factory(cancellationToken);
-        if (start) _ = PopulateAsync(key, completion!, factory);
-        return shared.WaitAsync(cancellationToken);
+            if (capacity is not null)
+            {
+                // A freed slot is only a wake-up: another caller may have cached or started this key.
+                await capacity.WaitAsync(cancellationToken).ConfigureAwait(false);
+                continue;
+            }
+            if (start) _ = PopulateAsync(key, completion!, factory);
+            return await shared!.WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
     }
 
     private async Task PopulateAsync(string key, TaskCompletionSource<string?> completion, Func<CancellationToken, Task<string?>> factory)
@@ -82,8 +88,15 @@ public sealed class SpotifyCatalogResponseCache(TimeProvider time)
         finally
         {
             lock (_gate)
+            {
                 if (_inflight.TryGetValue(key, out var current) && ReferenceEquals(current, completion))
+                {
                     _inflight.Remove(key);
+                    var changed = _capacityChanged;
+                    _capacityChanged = new(TaskCreationOptions.RunContinuationsAsynchronously);
+                    changed.TrySetResult();
+                }
+            }
         }
     }
 
@@ -104,7 +117,8 @@ public sealed class SpotifyCatalogResponseCache(TimeProvider time)
 
     private void Store(string key, string value)
     {
-        var size = Encoding.UTF8.GetByteCount(value);
+        // Budget retained UTF-16 characters; wire admission remains separately limited above.
+        var size = 2L * value.Length;
         lock (_gate)
         {
             if (_entries.Remove(key, out var old))
@@ -149,10 +163,10 @@ public sealed class SpotifyCatalogResponseCache(TimeProvider time)
         hash.AppendData(bytes);
     }
 
-    private sealed class Entry(string value, int bytes, DateTimeOffset expiresAt, LinkedListNode<string> node)
+    private sealed class Entry(string value, long bytes, DateTimeOffset expiresAt, LinkedListNode<string> node)
     {
         public string Value { get; } = value;
-        public int Bytes { get; } = bytes;
+        public long Bytes { get; } = bytes;
         public DateTimeOffset ExpiresAt { get; } = expiresAt;
         public LinkedListNode<string> Node { get; set; } = node;
     }
