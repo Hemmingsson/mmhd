@@ -989,7 +989,7 @@ public class SongMetadata
         if (!string.IsNullOrWhiteSpace(match.ReleaseTypePrimary)) ReleaseTypePrimary = match.ReleaseTypePrimary;
         if (!string.IsNullOrWhiteSpace(match.ReleaseTypes)) ReleaseTypes = match.ReleaseTypes;
         Tags = Metadata.ProviderTags.Combine(Tags.Concat(Metadata.ProviderTags.LegacyTerms(Genre)).Concat(Metadata.ProviderTags.FromResult(match.Genre, match.Tags, match.MatchedBy)));
-        Genre = Metadata.DiscogsGenres.Normalize(Metadata.MultiValue.Join(new[] { Genre, match.Genre }.Concat(match.Tags ?? [])));
+        Genre = Metadata.DiscogsGenres.Normalize(Metadata.MultiValue.Join(new[] { Genre, match.Genre }));
         if (!string.IsNullOrWhiteSpace(match.ReleaseDate)) ReleaseDate = match.ReleaseDate;
         if (!string.IsNullOrWhiteSpace(match.OriginalReleaseDate)) OriginalReleaseDate = match.OriginalReleaseDate;
         if (!string.IsNullOrWhiteSpace(match.Label)) Label = match.Label;

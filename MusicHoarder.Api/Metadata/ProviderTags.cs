@@ -75,6 +75,6 @@ internal static class ProviderTags
             catch (JsonException) { /* A legacy corrupt payload cannot discard the other providers. */ }
         }
         var tags = Combine(evidence.SelectMany(result => FromResult(result.Genre, result.Tags, result.MatchedBy)));
-        return winner with { Tags = tags, Genre = DiscogsGenres.Normalize(MultiValue.Join(evidence.Select(result => result.Genre).Concat(tags))) };
+        return winner with { Tags = tags, Genre = DiscogsGenres.Normalize(MultiValue.Join(evidence.Select(result => result.Genre))) };
     }
 }

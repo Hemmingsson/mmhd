@@ -34,6 +34,24 @@ public class ProviderTagsTests
     }
 
     [Fact]
+    public void Review_approval_preserves_Rock_and_does_not_fold_styles_only_tags_into_genre()
+    {
+        var song = new SongMetadata
+        {
+            SourcePath = "/test.flac", FileName = "test.flac", Extension = ".flac", FileSizeBytes = 1,
+            LastModifiedUtc = DateTime.UtcNow, IndexedAtUtc = DateTime.UtcNow, Genre = "Rock",
+        };
+        var result = Result(genre: null) with
+        {
+            Tags = ["Techno", "IDM", "Ambient"],
+            MatchedBy = nameof(EnrichmentProvider.SpotifyAPI),
+        };
+        song.ApplyEnrichmentMatch(result.ToMatchData(EnrichmentStatus.Matched));
+        Assert.Equal("Rock", song.Genre);
+        Assert.Equal(new[] { "Rock", "Techno", "IDM", "Ambient" }, song.Tags);
+    }
+
+    [Fact]
     public void Agreed_evidence_unions_terms_but_unrelated_matches_do_not()
     {
         var winner = Result("House");
@@ -94,5 +112,5 @@ public class ProviderTagsTests
 
     private static SongProviderAttempt Attempt(EnrichmentProvider provider, EnrichmentProviderResult result) =>
         new() { Provider = provider, Status = ProviderAttemptStatus.Matched, MatchedDataJson = JsonSerializer.Serialize(result) };
-    private static EnrichmentProviderResult Result(string genre) => new("Artist", null, "Title", null, null, null, null, null, null, "ISRC", "test", .99, [], EnrichmentStatus.Matched, Genre: genre);
+    private static EnrichmentProviderResult Result(string? genre) => new("Artist", null, "Title", null, null, null, null, null, null, "ISRC", "test", .99, [], EnrichmentStatus.Matched, Genre: genre);
 }
