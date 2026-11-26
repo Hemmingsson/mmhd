@@ -10,7 +10,11 @@ namespace MusicHoarder.Api.Tests.Catalog.Ingestion;
 /// <summary>Release upserts must commit atomically (Acceptance A4).</summary>
 public class CatalogIngestorTransactionTests
 {
-    /// <summary>In-memory has no transactions; atomic rollback is proven on Postgres only.</summary>
+    /// <summary>
+    /// In-memory has no transactions; atomic rollback is proven on Postgres only. The fixture release
+    /// writes artist/label stubs and release images before the snapshot save; all must roll back with
+    /// the release graph, not only releases, tracks, and raw snapshots (Acceptance A4).
+    /// </summary>
     [PostgresFact]
     public async Task Failed_release_upsert_does_not_persist_partial_rows()
     {
