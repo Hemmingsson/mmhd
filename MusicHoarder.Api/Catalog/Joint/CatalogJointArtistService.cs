@@ -140,6 +140,7 @@ public sealed class CatalogJointArtistService(
 
             var bestOverlap = 0;
             var anySucceeded = false;
+            var bestIsAmbiguous = false;
             foreach (var candidate in matches.Take(MaxHomonymCandidates))
             {
                 var candidateListing = await deezer.GetArtistReleasesAsync(candidate.Id!, providerCt);
@@ -152,12 +153,17 @@ public sealed class CatalogJointArtistService(
                     bestOverlap = overlap;
                     chosen = candidate;
                     listing = candidateListing;
+                    bestIsAmbiguous = false;
+                }
+                else if (overlap > 0 && overlap == bestOverlap)
+                {
+                    bestIsAmbiguous = true;
                 }
             }
 
             if (!anySucceeded)
                 return JointSectionDto.Of(JointSources.Deezer, "failed", "The release list could not be read.");
-            if (chosen is null || listing is null)
+            if (chosen is null || listing is null || bestIsAmbiguous)
                 return JointSectionDto.Of(JointSources.Deezer, "unmatched");
         }
 
@@ -224,6 +230,7 @@ public sealed class CatalogJointArtistService(
 
             var bestOverlap = 0;
             var anySucceeded = false;
+            var bestIsAmbiguous = false;
             foreach (var candidate in matches.Take(MaxHomonymCandidates))
             {
                 var candidateAlbums = await spotify.GetArtistAlbumsAsync(clientId, clientSecret, candidate.Id, providerCt);
@@ -236,12 +243,17 @@ public sealed class CatalogJointArtistService(
                     bestOverlap = overlap;
                     chosen = candidate;
                     albums = candidateAlbums;
+                    bestIsAmbiguous = false;
+                }
+                else if (overlap > 0 && overlap == bestOverlap)
+                {
+                    bestIsAmbiguous = true;
                 }
             }
 
             if (!anySucceeded)
                 return JointSectionDto.Of(JointSources.Spotify, "failed", "This source could not be read right now.");
-            if (chosen is null || albums is null)
+            if (chosen is null || albums is null || bestIsAmbiguous)
                 return JointSectionDto.Of(JointSources.Spotify, "unmatched");
         }
 

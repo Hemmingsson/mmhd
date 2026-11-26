@@ -203,6 +203,109 @@ public class CatalogJointArtistTests
     }
 
     [Fact]
+    public async Task HomonymCandidatesRequireUniqueHighestPositiveDiscogsOverlap()
+    {
+        await using var db = ArtistTestKit.NewContext();
+        var artist = new CatalogArtist
+        {
+            DiscogsId = 3101,
+            Name = "X",
+            NameKey = CatalogKeys.NameKey("X"),
+            CreatedAtUtc = DateTime.UtcNow,
+        };
+        db.CatalogArtists.Add(artist);
+        var titles = new[] { "Los Angeles", "Wild Gift", "Blue Blood" };
+        foreach (var (title, index) in titles.Select((title, index) => (title, index)))
+        {
+            var master = new CatalogMaster
+            {
+                DiscogsId = 3201 + index,
+                Title = title,
+                TitleKey = CatalogKeys.TitleKey(title),
+                CreatedAtUtc = DateTime.UtcNow,
+            };
+            db.CatalogMasters.Add(master);
+            await db.SaveChangesAsync();
+            db.CatalogDiscographyEntries.Add(new CatalogDiscographyEntry
+            {
+                OwnerKind = CatalogDiscographyOwner.Artist,
+                OwnerId = artist.Id,
+                ItemKind = CatalogEntityKind.Master,
+                ItemDiscogsId = master.DiscogsId,
+                MasterId = master.Id,
+                Role = "Main",
+                SeenAtUtc = DateTime.UtcNow,
+            });
+        }
+        await db.SaveChangesAsync();
+
+        var deezer = new FakeDeezerCatalogService();
+        var spotify = new StubSpotify();
+        var service = Service(db, deezer, spotify);
+
+        // Equal positive scores stay ambiguous regardless of search order or popularity.
+        foreach (var reverse in new[] { false, true })
+        {
+            var dzCandidates = new[]
+            {
+                new DeezerArtistCandidate("X", null, "dz-la", reverse ? 100 : 900, 1),
+                new DeezerArtistCandidate("X", null, "dz-wild", reverse ? 900 : 100, 1),
+            };
+            var spCandidates = new[]
+            {
+                new SpotifyArtistSearchHit("sp-la", "X", reverse ? 100 : 900, null),
+                new SpotifyArtistSearchHit("sp-wild", "X", reverse ? 900 : 100, null),
+            };
+            deezer.ArtistSearchResults.Clear();
+            deezer.ArtistSearchResults.AddRange(reverse ? dzCandidates.Reverse() : dzCandidates);
+            deezer.ArtistReleases["dz-la"] = [ArtistTestKit.Release("dz-la-1", "Los Angeles")];
+            deezer.ArtistReleases["dz-wild"] = [ArtistTestKit.Release("dz-wild-1", "Wild Gift")];
+            spotify.Artists = reverse ? spCandidates.Reverse().ToList() : spCandidates.ToList();
+            spotify.AlbumsByArtist["sp-la"] = [new SpotifyArtistAlbum("sp-la-1", "Los Angeles", ["X"], "album", "1980", null)];
+            spotify.AlbumsByArtist["sp-wild"] = [new SpotifyArtistAlbum("sp-wild-1", "Wild Gift", ["X"], "album", "1981", null)];
+
+            var dzTie = await service.BuildAsync(JointSources.Deezer, "X (2)", default, artist.Id);
+            var spTie = await service.BuildAsync(JointSources.Spotify, "X (2)", default, artist.Id);
+            Assert.Equal("unmatched", dzTie.Status);
+            Assert.Null(dzTie.MatchedId);
+            Assert.Empty(dzTie.Releases);
+            Assert.Equal("unmatched", spTie.Status);
+            Assert.Null(spTie.MatchedId);
+            Assert.Empty(spTie.Releases);
+        }
+
+        // A third candidate encountered after the tie wins once it proves a strictly higher overlap.
+        deezer.ArtistSearchResults.Clear();
+        deezer.ArtistSearchResults.AddRange([
+            new DeezerArtistCandidate("X", null, "dz-la", 900, 1),
+            new DeezerArtistCandidate("X", null, "dz-wild", 800, 1),
+            new DeezerArtistCandidate("X", null, "dz-best", 700, 1),
+        ]);
+        deezer.ArtistReleases["dz-best"] = [
+            ArtistTestKit.Release("dz-best-1", "Los Angeles"),
+            ArtistTestKit.Release("dz-best-2", "Wild Gift"),
+        ];
+        spotify.Artists = [
+            new SpotifyArtistSearchHit("sp-la", "X", 900, null),
+            new SpotifyArtistSearchHit("sp-wild", "X", 800, null),
+            new SpotifyArtistSearchHit("sp-best", "X", 700, null),
+        ];
+        spotify.AlbumsByArtist["sp-best"] = [
+            new SpotifyArtistAlbum("sp-best-1", "Los Angeles", ["X"], "album", "1980", null),
+            new SpotifyArtistAlbum("sp-best-2", "Wild Gift", ["X"], "album", "1981", null),
+        ];
+
+        var dzBest = await service.BuildAsync(JointSources.Deezer, "X (2)", default, artist.Id);
+        var spBest = await service.BuildAsync(JointSources.Spotify, "X (2)", default, artist.Id);
+        Assert.Equal("ok", dzBest.Status);
+        Assert.Equal("dz-best", dzBest.MatchedId);
+        Assert.Equal(2, dzBest.Releases.Count);
+        Assert.Equal("ok", spBest.Status);
+        Assert.Equal("sp-best", spBest.MatchedId);
+        Assert.Equal(2, spBest.Releases.Count);
+    }
+
+    [Fact]
     public async Task DisambiguatedArtistWithoutDiscogsOverlapReturnsUnmatchedEvenWithSingleProviderCandidate()
     {
         await using var db = ArtistTestKit.NewContext();
