@@ -15,6 +15,16 @@ public class CatalogKeysTests
         Assert.Equal(expected, CatalogKeys.StripDisambiguator(input));
 
     [Theory]
+    [InlineData("Aphex Twin", false)]
+    [InlineData("Nirvana (UK)", false)]
+    [InlineData("Artist (2)", true)]
+    [InlineData("Name (3)*", true)]
+    [InlineData("Name *", false)]
+    [InlineData(null, false)]
+    public void HasDisambiguator_Detects_Numeric_Discogs_Suffix_Only(string? input, bool expected) =>
+        Assert.Equal(expected, CatalogKeys.HasDisambiguator(input));
+
+    [Theory]
     [InlineData("Aphex Twin", "aphex twin")]
     [InlineData("Artist (2)", "artist")]
     [InlineData("Beyoncé", "beyonce")]

@@ -406,9 +406,10 @@ export function addEditionTag(id: number, term: string): Promise<void> {
 /** One provider's section of the joint artist page; each source is its own request. */
 export function fetchJointArtistSection(
   source: CatalogJointSource,
-  name: string
+  name: string,
+  artistId?: number
 ): Promise<CatalogJointSectionDto> {
-  return requestJson(`${BASE}/joint/artist${qs({ source, name })}`);
+  return requestJson(`${BASE}/joint/artist${qs({ source, name, artistId })}`);
 }
 
 /** "Get" on a Spotify album of the joint page: queues its tracklist in-app. */

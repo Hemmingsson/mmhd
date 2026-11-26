@@ -137,27 +137,90 @@ public class SpotifyCatalogSearchServiceTests
     }
 
     [Fact]
-    public async Task SearchArtistAlbumsAsync_ReturnsNullOnHttpFailureWithoutCaching_AndCachesSuccess()
+    public async Task SearchArtistsAsync_ReturnsNullOnFailureOrMalformedJsonWithoutCaching_AndCachesSuccess()
     {
         var handler = new FakeHttpHandler();
         handler.EnqueueJsonResponse("""{"access_token":"tok","token_type":"Bearer","expires_in":3600}""");
         handler.EnqueueStatus(HttpStatusCode.ServiceUnavailable);
+        handler.EnqueueJsonResponse("not valid json");
         handler.EnqueueJsonResponse(
-            """{"albums":{"items":[{"id":"s1","name":"Discovery","album_type":"album","release_date":"2001-03-12","artists":[{"name":"Daft Punk"}],"images":[{"url":"https://i/1.jpg"}]}]}}""");
+            """{"artists":{"items":[{"id":"sp1","name":"Daft Punk","followers":{"total":500},"images":[{"url":"https://i/a.jpg"}]}]}}""");
 
         using var cache = new MemoryCache(new MemoryCacheOptions());
         var service = CreateService(handler, cache);
 
-        Assert.Null(await service.SearchArtistAlbumsAsync("cid", "sec", "Daft Punk", CancellationToken.None));
+        Assert.Null(await service.SearchArtistsAsync("cid", "sec", "Daft Punk", CancellationToken.None));
+        Assert.Null(await service.SearchArtistsAsync("cid", "sec", "Daft Punk", CancellationToken.None));
 
-        var recovered = await service.SearchArtistAlbumsAsync("cid", "sec", "Daft Punk", CancellationToken.None);
+        var recovered = await service.SearchArtistsAsync("cid", "sec", "Daft Punk", CancellationToken.None);
         Assert.NotNull(recovered);
-        Assert.Equal("Discovery", Assert.Single(recovered!).Name);
-        var countAfterRecovery = handler.SendCount;
+        var hit = Assert.Single(recovered!);
+        Assert.Equal("sp1", hit.Id);
+        Assert.Equal("Daft Punk", hit.Name);
+        Assert.Equal(500, hit.Followers);
+        Assert.Contains("/v1/search?q=Daft%20Punk&type=artist&limit=10", handler.RequestUris.Last());
 
-        var cached = await service.SearchArtistAlbumsAsync("cid", "sec", "Daft Punk", CancellationToken.None);
+        var countAfterRecovery = handler.SendCount;
+        var cached = await service.SearchArtistsAsync("cid", "sec", "Daft Punk", CancellationToken.None);
         Assert.NotNull(cached);
         Assert.Equal(countAfterRecovery, handler.SendCount);
+    }
+
+    [Fact]
+    public async Task GetArtistAlbumsAsync_PagesThroughNextUpToCap_AndCachesCompleteResult()
+    {
+        var handler = new FakeHttpHandler();
+        handler.EnqueueJsonResponse("""{"access_token":"tok","token_type":"Bearer","expires_in":3600}""");
+        handler.EnqueueJsonResponse(
+            """{"items":[{"id":"s1","name":"Homework","album_type":"album","release_date":"1997-01-20","artists":[{"name":"Daft Punk"}]}],"next":"https://api.spotify.com/v1/artists/sp1/albums?include_groups=album,single,compilation&limit=50&offset=50"}""");
+        handler.EnqueueJsonResponse(
+            """{"items":[{"id":"s2","name":"Discovery","album_type":"album","release_date":"2001-03-12","artists":[{"name":"Daft Punk"}]}],"next":null}""");
+
+        using var cache = new MemoryCache(new MemoryCacheOptions());
+        var service = CreateService(handler, cache);
+
+        var albums = await service.GetArtistAlbumsAsync("cid", "sec", "sp1", CancellationToken.None);
+        Assert.NotNull(albums);
+        Assert.Equal(["Homework", "Discovery"], albums!.Select(a => a.Name));
+        Assert.Contains("/v1/artists/sp1/albums?include_groups=album,single,compilation&limit=50", handler.RequestUris[1]);
+        Assert.Contains("offset=50", handler.RequestUris[2]);
+
+        var countAfterFirst = handler.SendCount;
+        var cached = await service.GetArtistAlbumsAsync("cid", "sec", "sp1", CancellationToken.None);
+        Assert.NotNull(cached);
+        Assert.Equal(2, cached!.Count);
+        Assert.Equal(countAfterFirst, handler.SendCount);
+    }
+
+    [Fact]
+    public async Task GetArtistAlbumsAsync_CapsAtFourPages_AndReturnsNullWithoutCachingOnMidRunFailure()
+    {
+        var failHandler = new FakeHttpHandler();
+        failHandler.EnqueueJsonResponse("""{"access_token":"tok","token_type":"Bearer","expires_in":3600}""");
+        failHandler.EnqueueJsonResponse(
+            """{"items":[{"id":"s1","name":"Page 1","album_type":"album","release_date":"2001","artists":[{"name":"A"}]}],"next":"https://api.spotify.com/v1/artists/sp1/albums?offset=50&limit=50"}""");
+        failHandler.EnqueueStatus(HttpStatusCode.BadGateway);
+        failHandler.EnqueueJsonResponse(
+            """{"items":[{"id":"s1","name":"Recovered","album_type":"album","release_date":"2001","artists":[{"name":"A"}]}],"next":null}""");
+
+        using var failCache = new MemoryCache(new MemoryCacheOptions());
+        var failService = CreateService(failHandler, failCache);
+        Assert.Null(await failService.GetArtistAlbumsAsync("cid", "sec", "sp1", CancellationToken.None));
+        var recovered = await failService.GetArtistAlbumsAsync("cid", "sec", "sp1", CancellationToken.None);
+        Assert.Equal("Recovered", Assert.Single(recovered!).Name);
+
+        var capHandler = new FakeHttpHandler();
+        capHandler.EnqueueJsonResponse("""{"access_token":"tok","token_type":"Bearer","expires_in":3600}""");
+        for (var i = 1; i <= 5; i++)
+        {
+            capHandler.EnqueueJsonResponse(
+                $$"""{"items":[{"id":"s{{i}}","name":"Album {{i}}","album_type":"album","release_date":"200{{i}}","artists":[{"name":"A"}]}],"next":"https://api.spotify.com/v1/artists/sp2/albums?offset={{i * 50}}&limit=50"}""");
+        }
+
+        var capped = await CreateService(capHandler).GetArtistAlbumsAsync("cid", "sec", "sp2", CancellationToken.None);
+        Assert.NotNull(capped);
+        Assert.Equal(4, capped!.Count);
+        Assert.Equal(5, capHandler.SendCount); // 1 token + 4 pages
     }
 
     private static SpotifyCatalogSearchService CreateService(FakeHttpHandler handler, IMemoryCache? cache = null)
@@ -181,6 +244,7 @@ public class SpotifyCatalogSearchServiceTests
         private readonly Queue<HttpResponseMessage> _responses = new();
 
         public int SendCount { get; private set; }
+        public List<string> RequestUris { get; } = [];
 
         public void EnqueueJsonResponse(string json)
         {
@@ -201,6 +265,7 @@ public class SpotifyCatalogSearchServiceTests
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             SendCount++;
+            RequestUris.Add(request.RequestUri?.AbsoluteUri ?? "");
             return Task.FromResult(_responses.Dequeue());
         }
     }

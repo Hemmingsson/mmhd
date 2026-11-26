@@ -26,6 +26,18 @@ public static partial class CatalogKeys
         return result;
     }
 
+    /// <summary>Whether <paramref name="name"/> ends with a Discogs numeric homonym suffix such as <c>(2)</c>.</summary>
+    public static bool HasDisambiguator(string? name)
+    {
+        if (string.IsNullOrWhiteSpace(name))
+            return false;
+
+        var result = name.Trim();
+        if (result.EndsWith('*'))
+            result = result[..^1].TrimEnd();
+        return DisambiguatorSuffix().IsMatch(result);
+    }
+
     public static string NameKey(string? name) =>
         TitleNormalizer.NormalizeArtistKey(StripDisambiguator(name));
 

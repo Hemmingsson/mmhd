@@ -256,11 +256,14 @@ public static class CatalogEndpoints
     /// is down is one failed section and never takes the others with it.
     /// </summary>
     internal static async Task<IResult> GetJointArtistSection(
-        [FromQuery] string? source, [FromQuery] string? name, CatalogJointArtistService joint, CancellationToken ct)
+        [FromQuery] string? source, [FromQuery] string? name, [FromQuery] int? artistId,
+        CatalogJointArtistService joint, CancellationToken ct)
     {
         if (!JointSources.IsKnown(source) || string.IsNullOrWhiteSpace(name))
             return Results.BadRequest(new { message = "source (spotify|deezer) and name are required" });
-        return Results.Ok(await joint.BuildAsync(source!, name.Trim(), ct));
+        if (artistId is <= 0)
+            return Results.BadRequest(new { message = "artistId must be positive" });
+        return Results.Ok(await joint.BuildAsync(source!, name.Trim(), ct, artistId));
     }
 
     public sealed record QueueSpotifyAlbumRequest(string Artist, IReadOnlyList<string> AlbumIds, string? Kind);
@@ -291,7 +294,8 @@ public static class CatalogEndpoints
                 if (detail is not null && (best is null || detail.Tracks.Count > best.Tracks.Count)) best = detail;
             }
         }
-        catch (Exception ex) when (ex is ProviderRateLimitedException or HttpRequestException or OperationCanceledException)
+        catch (Exception ex) when (ex is ProviderRateLimitedException or HttpRequestException
+            or OperationCanceledException or InvalidOperationException or System.Text.Json.JsonException)
         {
             if (ct.IsCancellationRequested) throw;
             return Results.Json(new { message = "Spotify could not be read right now." }, statusCode: StatusCodes.Status503ServiceUnavailable);

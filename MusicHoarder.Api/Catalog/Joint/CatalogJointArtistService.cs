@@ -1,3 +1,5 @@
+using System.Text.Json;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 using MusicHoarder.Api.Artists;
 using MusicHoarder.Api.Deezer;
@@ -19,7 +21,7 @@ public static class JointSources
 
 /// <summary>
 /// One release a streaming catalog lists for the artist. <see cref="EditionIds"/> are the provider's own
-/// ids (every Deezer edition of the release; the single Spotify album id) so "Get" can queue it in-app.
+/// album ids for every edition grouped into this release (Deezer or Spotify) so "Get" can queue it in-app.
 /// </summary>
 public sealed record JointReleaseDto(
     string Key,
@@ -60,77 +62,199 @@ public sealed class CatalogJointArtistService(
     ISpotifyAppCredentialsProvider spotifyCredentials,
     IOptions<MusicEnricherOptions> options)
 {
-    public async Task<JointSectionDto> BuildAsync(string source, string artistName, CancellationToken ct)
+    private const int MaxHomonymCandidates = 5;
+    private static readonly TimeSpan DefaultSourceTimeout = TimeSpan.FromSeconds(25);
+
+    internal TimeSpan SourceTimeout { get; init; } = DefaultSourceTimeout;
+
+    public async Task<JointSectionDto> BuildAsync(string source, string artistName, CancellationToken ct, int? artistId = null)
     {
+        var hasDisambiguatorInName = CatalogKeys.HasDisambiguator(artistName);
         var cleanName = CatalogKeys.StripDisambiguator(artistName);
-        if (string.IsNullOrWhiteSpace(cleanName))
+        var artistKey = TitleNormalizer.NormalizeArtistKey(cleanName);
+        if (artistKey.Length == 0)
             return JointSectionDto.Of(source, "unmatched");
 
+        if (source == JointSources.Deezer && !options.Value.EnableDeezerProvider)
+            return JointSectionDto.Of(JointSources.Deezer, "disabled");
+        if (source == JointSources.Spotify && !options.Value.EnableSpotifyApiProvider)
+            return JointSectionDto.Of(JointSources.Spotify, "disabled");
+        if (!JointSources.IsKnown(source))
+            return JointSectionDto.Of(source, "disabled");
+
+        var context = await ResolveArtistContextAsync(
+            source, artistName.Trim(), cleanName, artistKey, hasDisambiguatorInName, artistId, ct);
+
+        using var budget = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        budget.CancelAfter(SourceTimeout);
         try
         {
             return source switch
             {
-                JointSources.Deezer => await DeezerAsync(cleanName, ct),
-                JointSources.Spotify => await SpotifyAsync(cleanName, ct),
+                JointSources.Deezer => await DeezerAsync(context, budget.Token, ct),
+                JointSources.Spotify => await SpotifyAsync(context, budget.Token, ct),
                 _ => JointSectionDto.Of(source, "disabled"),
             };
         }
         catch (Exception ex) when (ex is ProviderRateLimitedException or HttpRequestException
-            or OperationCanceledException or InvalidOperationException or System.Text.Json.JsonException)
+            or OperationCanceledException or InvalidOperationException or JsonException)
         {
             if (ct.IsCancellationRequested) throw;
             return JointSectionDto.Of(source, "failed", "This source could not be read right now.");
         }
     }
 
-    private async Task<JointSectionDto> DeezerAsync(string artistName, CancellationToken ct)
+    private async Task<JointSectionDto> DeezerAsync(ArtistContext ctx, CancellationToken providerCt, CancellationToken dbCt)
     {
-        if (!options.Value.EnableDeezerProvider) return JointSectionDto.Of(JointSources.Deezer, "disabled");
-        var key = TitleNormalizer.NormalizeForSearch(artistName);
-        if (key.Length == 0) return JointSectionDto.Of(JointSources.Deezer, "unmatched");
+        if (!string.IsNullOrWhiteSpace(ctx.StoredExternalId))
+        {
+            var directListing = await deezer.GetArtistReleasesAsync(ctx.StoredExternalId, providerCt);
+            if (directListing is null)
+                return JointSectionDto.Of(JointSources.Deezer, "failed", "The release list could not be read.");
+            return await BuildDeezerOkAsync(ctx.CleanName, ctx.CleanName, ctx.StoredExternalId, directListing, dbCt);
+        }
 
-        var candidates = await deezer.SearchArtistCandidatesAsync(artistName, ct);
-        // A search always answers; only a candidate that is this artist by name is shown.
-        var match = candidates
-            .Where(c => !string.IsNullOrEmpty(c.Id) && TitleNormalizer.NormalizeForSearch(c.Name) == key)
+        var candidates = await deezer.SearchArtistCandidatesAsync(ctx.CleanName, providerCt);
+        var matches = candidates
+            .Where(c => !string.IsNullOrWhiteSpace(c.Id) && TitleNormalizer.NormalizeArtistKey(c.Name) == ctx.ArtistKey)
+            .DistinctBy(c => c.Id, StringComparer.Ordinal)
             .OrderByDescending(c => c.Fans)
-            .FirstOrDefault();
-        if (match is null) return JointSectionDto.Of(JointSources.Deezer, "unmatched");
+            .ToList();
+        if (matches.Count == 0) return JointSectionDto.Of(JointSources.Deezer, "unmatched");
 
-        var listing = await deezer.GetArtistReleasesAsync(match.Id!, ct);
-        if (listing is null) return JointSectionDto.Of(JointSources.Deezer, "failed", "The release list could not be read.");
+        DeezerArtistCandidate? chosen = null;
+        IReadOnlyList<DeezerArtistRelease>? listing = null;
 
-        var owned = await OwnedAlbumKeysAsync(artistName, ct);
+        if (!ctx.IsDisambiguated && matches.Count == 1)
+        {
+            chosen = matches[0];
+            listing = await deezer.GetArtistReleasesAsync(chosen.Id!, providerCt);
+            if (listing is null)
+                return JointSectionDto.Of(JointSources.Deezer, "failed", "The release list could not be read.");
+        }
+        else
+        {
+            var discogsTitles = await DiscogsTitleKeysAsync(ctx.Artist, dbCt);
+            if (discogsTitles.Count == 0)
+                return JointSectionDto.Of(JointSources.Deezer, "unmatched");
+
+            var bestOverlap = 0;
+            var anySucceeded = false;
+            foreach (var candidate in matches.Take(MaxHomonymCandidates))
+            {
+                var candidateListing = await deezer.GetArtistReleasesAsync(candidate.Id!, providerCt);
+                if (candidateListing is null) continue;
+                anySucceeded = true;
+
+                var overlap = CountTitleOverlap(candidateListing.Select(r => r.Title), discogsTitles);
+                if (overlap > bestOverlap)
+                {
+                    bestOverlap = overlap;
+                    chosen = candidate;
+                    listing = candidateListing;
+                }
+            }
+
+            if (!anySucceeded)
+                return JointSectionDto.Of(JointSources.Deezer, "failed", "The release list could not be read.");
+            if (chosen is null || listing is null)
+                return JointSectionDto.Of(JointSources.Deezer, "unmatched");
+        }
+
+        return await BuildDeezerOkAsync(ctx.CleanName, chosen.Name ?? ctx.CleanName, chosen.Id!, listing, dbCt);
+    }
+
+    private async Task<JointSectionDto> BuildDeezerOkAsync(
+        string artistName, string matchedName, string matchedId,
+        IReadOnlyList<DeezerArtistRelease> listing, CancellationToken dbCt)
+    {
+        var owned = await OwnedAlbumKeysAsync(artistName, dbCt);
         var releases = ArtistDiscography.Group(listing)
             .Select(r => new JointReleaseDto(r.Key, ArtistDiscography.WireKind(r.Kind), r.Title, r.ReleaseDate?.Year,
                 r.CoverUrl, owned.Contains(TitleNormalizer.NormalizeForSearch(r.Title)), r.EditionIds))
             .ToList();
-        return new JointSectionDto(JointSources.Deezer, "ok", match.Name, match.Id, releases);
+        return new JointSectionDto(JointSources.Deezer, "ok", matchedName, matchedId, releases);
     }
 
-    private async Task<JointSectionDto> SpotifyAsync(string artistName, CancellationToken ct)
+    private async Task<JointSectionDto> SpotifyAsync(ArtistContext ctx, CancellationToken providerCt, CancellationToken dbCt)
     {
-        if (!options.Value.EnableSpotifyApiProvider) return JointSectionDto.Of(JointSources.Spotify, "disabled");
-        var (clientId, clientSecret) = await spotifyCredentials.ResolveAsync(ct);
+        var (clientId, clientSecret) = await spotifyCredentials.ResolveAsync(providerCt);
         if (string.IsNullOrWhiteSpace(clientId) || string.IsNullOrWhiteSpace(clientSecret))
             return JointSectionDto.Of(JointSources.Spotify, "disabled");
 
-        var key = TitleNormalizer.NormalizeForSearch(artistName);
-        if (key.Length == 0) return JointSectionDto.Of(JointSources.Spotify, "unmatched");
+        if (!string.IsNullOrWhiteSpace(ctx.StoredExternalId))
+        {
+            var directAlbums = await spotify.GetArtistAlbumsAsync(clientId, clientSecret, ctx.StoredExternalId, providerCt);
+            if (directAlbums is null)
+                return JointSectionDto.Of(JointSources.Spotify, "failed", "This source could not be read right now.");
 
-        var found = await spotify.SearchArtistAlbumsAsync(clientId, clientSecret, artistName, ct);
-        if (found is null)
+            var directName = directAlbums
+                .SelectMany(a => a.Artists)
+                .FirstOrDefault(n => TitleNormalizer.NormalizeArtistKey(n) == ctx.ArtistKey)
+                ?? ctx.CleanName;
+            return await BuildSpotifyOkAsync(ctx.CleanName, directName, ctx.StoredExternalId, directAlbums, dbCt);
+        }
+
+        var candidates = await spotify.SearchArtistsAsync(clientId, clientSecret, ctx.CleanName, providerCt);
+        if (candidates is null)
             return JointSectionDto.Of(JointSources.Spotify, "failed", "This source could not be read right now.");
 
-        // Only albums crediting this artist by name; a search hit crediting someone else is not theirs.
-        var theirs = found
-            .Where(a => !string.IsNullOrWhiteSpace(a.Name)
-                && a.Artists.Any(n => TitleNormalizer.NormalizeForSearch(n) == key))
+        var matches = candidates
+            .Where(c => !string.IsNullOrWhiteSpace(c.Id) && TitleNormalizer.NormalizeArtistKey(c.Name) == ctx.ArtistKey)
+            .DistinctBy(c => c.Id, StringComparer.Ordinal)
+            .OrderByDescending(c => c.Followers)
             .ToList();
-        if (theirs.Count == 0) return JointSectionDto.Of(JointSources.Spotify, "unmatched");
+        if (matches.Count == 0) return JointSectionDto.Of(JointSources.Spotify, "unmatched");
 
-        var owned = await OwnedAlbumKeysAsync(artistName, ct);
-        var releases = theirs
+        SpotifyArtistSearchHit? chosen = null;
+        IReadOnlyList<SpotifyArtistAlbum>? albums = null;
+
+        if (!ctx.IsDisambiguated && matches.Count == 1)
+        {
+            chosen = matches[0];
+            albums = await spotify.GetArtistAlbumsAsync(clientId, clientSecret, chosen.Id, providerCt);
+            if (albums is null)
+                return JointSectionDto.Of(JointSources.Spotify, "failed", "This source could not be read right now.");
+        }
+        else
+        {
+            var discogsTitles = await DiscogsTitleKeysAsync(ctx.Artist, dbCt);
+            if (discogsTitles.Count == 0)
+                return JointSectionDto.Of(JointSources.Spotify, "unmatched");
+
+            var bestOverlap = 0;
+            var anySucceeded = false;
+            foreach (var candidate in matches.Take(MaxHomonymCandidates))
+            {
+                var candidateAlbums = await spotify.GetArtistAlbumsAsync(clientId, clientSecret, candidate.Id, providerCt);
+                if (candidateAlbums is null) continue;
+                anySucceeded = true;
+
+                var overlap = CountTitleOverlap(candidateAlbums.Select(a => a.Name), discogsTitles);
+                if (overlap > bestOverlap)
+                {
+                    bestOverlap = overlap;
+                    chosen = candidate;
+                    albums = candidateAlbums;
+                }
+            }
+
+            if (!anySucceeded)
+                return JointSectionDto.Of(JointSources.Spotify, "failed", "This source could not be read right now.");
+            if (chosen is null || albums is null)
+                return JointSectionDto.Of(JointSources.Spotify, "unmatched");
+        }
+
+        return await BuildSpotifyOkAsync(ctx.CleanName, chosen.Name ?? ctx.CleanName, chosen.Id, albums, dbCt);
+    }
+
+    private async Task<JointSectionDto> BuildSpotifyOkAsync(
+        string artistName, string matchedName, string matchedId,
+        IReadOnlyList<SpotifyArtistAlbum> albums, CancellationToken dbCt)
+    {
+        var owned = await OwnedAlbumKeysAsync(artistName, dbCt);
+        var releases = albums
+            .Where(a => !string.IsNullOrWhiteSpace(a.Name))
             .GroupBy(a => ArtistDiscography.ReleaseKey(KindOf(a.AlbumType), a.Name!))
             .Select(g =>
             {
@@ -150,8 +274,141 @@ public sealed class CatalogJointArtistService(
             .OrderByDescending(r => r.Year ?? 0)
             .ThenBy(r => r.Title, StringComparer.OrdinalIgnoreCase)
             .ToList();
-        return new JointSectionDto(JointSources.Spotify, "ok", theirs[0].Artists.First(n => TitleNormalizer.NormalizeForSearch(n) == key),
-            null, releases);
+        return new JointSectionDto(JointSources.Spotify, "ok", matchedName, matchedId, releases);
+    }
+
+    private sealed record ArtistContext(
+        CatalogArtist? Artist,
+        string CleanName,
+        string ArtistKey,
+        bool IsDisambiguated,
+        string? StoredExternalId);
+
+    private async Task<ArtistContext> ResolveArtistContextAsync(
+        string source, string rawName, string cleanName, string artistKey,
+        bool hasDisambiguatorInName, int? artistId, CancellationToken ct)
+    {
+        CatalogArtist? artist = null;
+        if (artistId is int id)
+        {
+            artist = await db.CatalogArtists.AsNoTracking().FirstOrDefaultAsync(a => a.Id == id, ct);
+        }
+        else
+        {
+            var byRawName = await db.CatalogArtists.AsNoTracking()
+                .Where(a => a.Name == rawName)
+                .Take(2)
+                .ToListAsync(ct);
+            if (byRawName.Count == 1)
+            {
+                artist = byRawName[0];
+            }
+            else if (!hasDisambiguatorInName)
+            {
+                var byKey = await db.CatalogArtists.AsNoTracking()
+                    .Where(a => a.NameKey == artistKey)
+                    .Take(2)
+                    .ToListAsync(ct);
+                if (byKey.Count == 1)
+                    artist = byKey[0];
+            }
+        }
+
+        var isDisambiguated = hasDisambiguatorInName;
+        if (!isDisambiguated && artist is not null)
+        {
+            isDisambiguated = CatalogKeys.HasDisambiguator(artist.Name)
+                || await HasDisambiguatorInSnapshotAsync(artist.DiscogsId, ct)
+                || await db.CatalogArtists.AsNoTracking().CountAsync(a => a.NameKey == artist.NameKey, ct) > 1;
+        }
+
+        string? storedExternalId = null;
+        if (artist is not null)
+        {
+            storedExternalId = await db.CatalogExternalIds.AsNoTracking()
+                .Where(e => e.EntityKind == CatalogEntityKind.Artist
+                            && e.EntityId == artist.Id
+                            && e.Provider.ToLower() == source)
+                .Select(e => e.ExternalId)
+                .FirstOrDefaultAsync(ct);
+        }
+
+        return new ArtistContext(artist, cleanName, artistKey, isDisambiguated, storedExternalId);
+    }
+
+    private async Task<bool> HasDisambiguatorInSnapshotAsync(long discogsId, CancellationToken ct)
+    {
+        var payload = await db.CatalogRawSnapshots.AsNoTracking()
+            .Where(s => s.ResourceKind == "artist" && s.DiscogsId == discogsId)
+            .OrderByDescending(s => s.FetchedAtUtc)
+            .Select(s => s.PayloadJson)
+            .FirstOrDefaultAsync(ct);
+        if (string.IsNullOrWhiteSpace(payload)) return false;
+
+        try
+        {
+            using var doc = JsonDocument.Parse(payload);
+            if (doc.RootElement.ValueKind == JsonValueKind.Object &&
+                doc.RootElement.TryGetProperty("name", out var nameEl) &&
+                nameEl.ValueKind == JsonValueKind.String)
+            {
+                return CatalogKeys.HasDisambiguator(nameEl.GetString());
+            }
+        }
+        catch (JsonException)
+        {
+            // Ignore malformed snapshots; treat as unknown.
+        }
+
+        return false;
+    }
+
+    private async Task<HashSet<string>> DiscogsTitleKeysAsync(CatalogArtist? artist, CancellationToken ct)
+    {
+        if (artist is null) return [];
+
+        var discographyTitles = await db.CatalogDiscographyEntries.AsNoTracking()
+            .Where(e => e.OwnerKind == CatalogDiscographyOwner.Artist && e.OwnerId == artist.Id)
+            .Select(e => new
+            {
+                MasterTitle = e.Master != null ? e.Master.Title : null,
+                ReleaseTitle = e.Release != null ? e.Release.Title : null,
+            })
+            .ToListAsync(ct);
+
+        var creditTitles = await db.CatalogCredits.AsNoTracking()
+            .Where(c => c.ArtistDiscogsId == artist.DiscogsId && c.Kind == CatalogCreditKind.Main)
+            .Select(c => c.Release.Title)
+            .ToListAsync(ct);
+
+        var keys = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var entry in discographyTitles)
+        {
+            AddNormalizedTitle(keys, entry.MasterTitle);
+            AddNormalizedTitle(keys, entry.ReleaseTitle);
+        }
+        foreach (var title in creditTitles)
+            AddNormalizedTitle(keys, title);
+
+        return keys;
+    }
+
+    private static void AddNormalizedTitle(HashSet<string> keys, string? title)
+    {
+        var key = TitleNormalizer.NormalizeForSearch(title);
+        if (key.Length > 0) keys.Add(key);
+    }
+
+    private static int CountTitleOverlap(IEnumerable<string?> titles, HashSet<string> discogsTitles)
+    {
+        var matched = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var title in titles)
+        {
+            var key = TitleNormalizer.NormalizeForSearch(title);
+            if (key.Length > 0 && discogsTitles.Contains(key))
+                matched.Add(key);
+        }
+        return matched.Count;
     }
 
     public static ArtistReleaseKinds KindOf(string? albumType) => albumType?.Trim().ToLowerInvariant() switch

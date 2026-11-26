@@ -22,10 +22,12 @@
   import { Skeleton } from '#lib/components/ui/skeleton/index.ts';
 
   type Props = {
+    /** Local catalog artist id, when known, so the backend can use stored external ids and Discogs discography for homonym disambiguation. */
+    artistId?: number;
     /** The artist being viewed; the sources are matched to this name, not to a library row. */
     artistName: string;
   };
-  const { artistName }: Props = $props();
+  const { artistId, artistName }: Props = $props();
 
   /** A catalog lists hundreds of releases for a prolific artist; build the first rows, then the rest on request. */
   const INITIAL_ROWS = 24;
@@ -36,22 +38,28 @@
   let expanded = $state<Record<string, boolean>>({});
   let busy = $state<Record<string, boolean>>({});
   let queued = $state<Record<string, boolean>>({});
+  let loadToken = 0;
 
   $effect(() => {
+    const id = artistId;
     const name = artistName;
-    let cancelled = false;
+    const token = ++loadToken;
     states = JOINT_SOURCES.map((source) => ({ source, state: 'loading' }));
     expanded = {};
     busy = {};
     queued = {};
-    void loadJointSections(name, fetchJointArtistSection, (section) => {
-      if (cancelled) return;
-      states = states.map((s) =>
-        s.source === section.source ? { source: section.source, state: 'loaded', section } : s
-      );
-    });
+    void loadJointSections(
+      name,
+      (source, artist) => fetchJointArtistSection(source, artist, id),
+      (section) => {
+        if (token !== loadToken) return;
+        states = states.map((s) =>
+          s.source === section.source ? { source: section.source, state: 'loaded', section } : s
+        );
+      }
+    );
     return () => {
-      cancelled = true;
+      loadToken++;
     };
   });
 
@@ -62,37 +70,48 @@
   }
 
   async function retry(source: CatalogJointSource) {
+    const id = artistId;
     const name = artistName;
+    const token = loadToken;
     states = states.map((s) => (s.source === source ? { source, state: 'loading' } : s));
-    const section = await loadJointSection(source, name, fetchJointArtistSection);
-    if (name !== artistName) return;
+    const section = await loadJointSection(source, name, (s, artist) =>
+      fetchJointArtistSection(s, artist, id)
+    );
+    if (token !== loadToken || name !== artistName || id !== artistId) return;
     states = states.map((s) => (s.source === source ? { source, state: 'loaded', section } : s));
   }
 
   async function get(section: CatalogJointSectionDto, release: CatalogJointReleaseDto) {
     const key = releaseKey(section, release);
+    const id = artistId;
+    const name = artistName;
+    const token = loadToken;
     busy[key] = true;
     try {
       const outcome =
         section.source === 'deezer'
           ? summarizeJointAcquire({
               source: 'deezer',
-              data: await acquireArtistReleases(artistName, [
+              data: await acquireArtistReleases(name, [
                 { key: release.key, editionIds: release.editionIds, kind: release.kind }
               ])
             })
           : summarizeJointAcquire({
               source: 'spotify',
-              data: await queueSpotifyAlbum(artistName, release.editionIds, release.kind)
+              data: await queueSpotifyAlbum(name, release.editionIds, release.kind)
             });
+      if (token !== loadToken || name !== artistName || id !== artistId) return;
       if (outcome.done) queued[key] = true;
       if (outcome.tone === 'error') toast.error(outcome.message);
       else if (outcome.tone === 'success') toast.success(outcome.message);
       else toast(outcome.message);
     } catch (err) {
+      if (token !== loadToken || name !== artistName || id !== artistId) return;
       toast.error(err instanceof Error ? err.message : 'Could not queue this release.');
     } finally {
-      busy[key] = false;
+      if (token === loadToken && name === artistName && id === artistId) {
+        busy[key] = false;
+      }
     }
   }
 </script>
@@ -103,7 +122,12 @@
       {JOINT_SOURCE_LABEL[state.source]}
     </h2>
     {#if state.state === 'loading'}
-      <div aria-busy="true" class="flex flex-col gap-2">
+      <div
+        role="status"
+        aria-busy="true"
+        aria-label="Loading {JOINT_SOURCE_LABEL[state.source]} releases"
+        class="flex flex-col gap-2"
+      >
         <Skeleton class="h-14 w-full rounded-xl" />
         <Skeleton class="h-14 w-full rounded-xl" />
       </div>
@@ -128,6 +152,7 @@
               variant="gray"
               size="sm"
               class="rounded-full"
+              aria-label="Retry {JOINT_SOURCE_LABEL[section.source]}"
               onclick={() => void retry(section.source)}
             >
               Retry
@@ -184,6 +209,10 @@
           <Button
             variant="gray"
             class="mt-2 w-fit rounded-full"
+            aria-expanded={Boolean(expanded[section.source])}
+            aria-label="Show all {section.releases.length} {JOINT_SOURCE_LABEL[
+              section.source
+            ]} releases"
             onclick={() => (expanded[section.source] = true)}
           >
             Show all {section.releases.length}

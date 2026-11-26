@@ -207,7 +207,7 @@
         </section>
 
         <!-- Spotify and Deezer matched ad hoc to this artist, inline: no hop out of the app. -->
-        <CatalogJointArtistSections artistName={detail.name} />
+        <CatalogJointArtistSections artistId={detail.id} artistName={detail.name} />
       </div>
     {:catch err}
       <PageToolbarV2 title="Artist" back={{ label: 'Catalog', href: '/catalog' }} grouped />
