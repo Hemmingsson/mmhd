@@ -78,6 +78,22 @@ public sealed class SpotifyCollectionReadService(ISpotifyApiService spotify, Tim
             entries.TryRemove(key, out _);
     }
 
+    /// <summary>Returns only this owner's resumable collection work; no remote Spotify calls are made.</summary>
+    public SpotifyCollectionReadHealth GetHealth(Guid ownerId)
+    {
+        var now = time.GetUtcNow();
+        var prefix = ownerId.ToString("N") + ":";
+        var deferred = entries
+            .Where(pair => pair.Key.StartsWith(prefix, StringComparison.Ordinal))
+            .Select(pair => pair.Value)
+            .Where(entry => entry.NextEligibleAt is not null && entry.ExpiresAt > now)
+            .ToArray();
+
+        return new SpotifyCollectionReadHealth(
+            deferred.Length,
+            deferred.Length == 0 ? null : deferred.Min(entry => entry.NextEligibleAt));
+    }
+
     private async Task<SpotifyCollectionSnapshot> ReadAsync(
         string key,
         string? accountRevision,
@@ -262,3 +278,5 @@ public sealed class SpotifyCollectionReadService(ISpotifyApiService spotify, Tim
         public DateTimeOffset? NextEligibleAt { get; init; }
     }
 }
+
+public sealed record SpotifyCollectionReadHealth(int DeferredReads, DateTimeOffset? NextEligibleAt);

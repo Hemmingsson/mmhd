@@ -124,20 +124,44 @@ public static class SpotifyEndpoints
             .WithSummary("Handles the OAuth callback from Spotify, exchanges the authorization code for tokens.")
             .RequireAdmin();
 
-        group.MapGet("/status", async (ISpotifyOAuthService spotifyOAuth, ICurrentUserAccessor currentUser, CancellationToken ct) =>
+        group.MapGet("/status", async (ISpotifyOAuthService spotifyOAuth, ICurrentUserAccessor currentUser,
+                SpotifyRequestCoordinator coordinator, SpotifyCollectionReadService collectionReads, CancellationToken ct) =>
             {
                 // Spotify state is the OWNER's (services resolve WellKnownUsers.OwnerId regardless of
                 // caller), so report a clean "not connected" to non-owners rather than leaking it.
-                if (currentUser.User?.IsAdmin != true)
-                    return Results.Ok(new { connected = false, connectedAt = (DateTime?)null, hasCredentials = false, tokenExpired = false });
-
-                var status = await spotifyOAuth.GetStatusAsync(ct);
+                var isAdmin = currentUser.User?.IsAdmin == true;
+                var status = isAdmin ? await spotifyOAuth.GetStatusAsync(ct) : null;
+                var coordinatorHealth = coordinator.Snapshot;
+                var collectionHealth = currentUser.User is { } user
+                    ? collectionReads.GetHealth(user.Id)
+                    : new SpotifyCollectionReadHealth(0, null);
+                var reason = coordinatorHealth.Reason switch
+                {
+                    "QUOTA_EXCEEDED" => "quota_exceeded",
+                    "RATE_LIMITED" => "rate_limited",
+                    "rate_limit" => "rate_limited",
+                    _ when coordinatorHealth.IsCoolingDown => "unknown",
+                    _ => (string?)null,
+                };
                 return Results.Ok(new
                 {
-                    connected = status.Connected,
-                    connectedAt = status.ConnectedAt,
-                    hasCredentials = status.HasCredentials,
-                    tokenExpired = status.TokenExpired,
+                    connected = status?.Connected ?? false,
+                    connectedAt = status?.ConnectedAt,
+                    hasCredentials = status?.HasCredentials ?? false,
+                    tokenExpired = status?.TokenExpired ?? false,
+                    coordinator = new
+                    {
+                        isCoolingDown = coordinatorHealth.IsCoolingDown,
+                        cooldownUntil = coordinatorHealth.CooldownUntil,
+                        reason,
+                        queuedPermits = coordinatorHealth.Waiting,
+                        inFlight = coordinatorHealth.InFlight,
+                    },
+                    collectionReads = new
+                    {
+                        deferredReads = collectionHealth.DeferredReads,
+                        nextEligibleAt = collectionHealth.NextEligibleAt,
+                    },
                 });
             })
             .WithName("SpotifyStatus")

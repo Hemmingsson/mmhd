@@ -6,6 +6,7 @@ using Microsoft.Extensions.Options;
 using MusicHoarder.Api.Auth;
 using MusicHoarder.Api.Endpoints;
 using MusicHoarder.Api.Options;
+using MusicHoarder.Api.Enrichment;
 using MusicHoarder.Api.Spotify;
 using MusicHoarder.Api.Tests.Auth;
 
@@ -18,6 +19,39 @@ namespace MusicHoarder.Api.Tests.Spotify;
 /// </summary>
 public class SpotifyCallbackAuthorizationTests
 {
+    [Fact]
+    public async Task Status_includes_safe_local_health_for_non_admin_without_calling_upstream_or_oauth()
+    {
+        var builder = WebApplication.CreateSlimBuilder();
+        builder.Services.AddSingleton<ISpotifyOAuthService>(new RecordingOAuth());
+        builder.Services.AddSingleton<ISpotifyApiService>(_ => null!);
+        builder.Services.AddSingleton<ISpotifyLibraryComparisonService>(_ => null!);
+        builder.Services.AddSingleton(new SpotifyCollectionReadService(null!, TimeProvider.System));
+        builder.Services.AddSingleton(new SpotifyRequestCoordinator(
+            Microsoft.Extensions.Options.Options.Create(new MusicEnricherOptions()), TimeProvider.System));
+        builder.Services.AddSingleton<ICurrentUserAccessor>(new TestCurrentUserAccessor(TestCurrentUserAccessor.FriendUser));
+        await using var app = builder.Build();
+        ((IEndpointRouteBuilder)app).MapSpotifyEndpoints();
+        var endpoint = ((IEndpointRouteBuilder)app).DataSources
+            .SelectMany(d => d.Endpoints)
+            .OfType<RouteEndpoint>()
+            .Single(e => e.RoutePattern.RawText == "/api/spotify/status");
+
+        var ctx = new DefaultHttpContext { RequestServices = app.Services };
+        ctx.Request.Method = HttpMethods.Get;
+        ctx.SetEndpoint(endpoint);
+        ctx.Response.Body = new MemoryStream();
+        await endpoint.RequestDelegate!(ctx);
+
+        ctx.Response.Body.Position = 0;
+        var body = await new StreamReader(ctx.Response.Body).ReadToEndAsync();
+        Assert.Equal(StatusCodes.Status200OK, ctx.Response.StatusCode);
+        Assert.Contains("\"connected\":false", body);
+        Assert.Contains("\"coordinator\":{\"isCoolingDown\":false,\"cooldownUntil\":null,\"reason\":null,\"queuedPermits\":0,\"inFlight\":0}", body);
+        Assert.Contains("\"collectionReads\":{\"deferredReads\":0,\"nextEligibleAt\":null}", body);
+        Assert.DoesNotContain(TestCurrentUserAccessor.FriendUser.Email, body);
+    }
+
     [Fact]
     public async Task Callback_rejects_member_and_demo_without_exchanging_the_code()
     {
@@ -49,6 +83,9 @@ public class SpotifyCallbackAuthorizationTests
         // Other routes in the group only need their service types to be known so parameter binding resolves.
         builder.Services.AddSingleton<ISpotifyApiService>(_ => null!);
         builder.Services.AddSingleton<ISpotifyLibraryComparisonService>(_ => null!);
+        builder.Services.AddSingleton(new SpotifyCollectionReadService(null!, TimeProvider.System));
+        builder.Services.AddSingleton(new SpotifyRequestCoordinator(
+            Microsoft.Extensions.Options.Options.Create(new MusicEnricherOptions()), TimeProvider.System));
         builder.Services.AddSingleton<ICurrentUserAccessor>(new TestCurrentUserAccessor(user));
         builder.Services.AddSingleton(Microsoft.Extensions.Options.Options.Create(new FrontendOptions()));
         builder.Services.AddSingleton(Microsoft.Extensions.Options.Options.Create(new SpotifyOptions()));

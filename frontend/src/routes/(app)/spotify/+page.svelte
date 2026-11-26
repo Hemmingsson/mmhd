@@ -46,6 +46,14 @@
   import PlaylistDetailView from '#lib/components/spotify/PlaylistDetailView.svelte';
   import PageToolbarV2 from '#lib/components/v2/PageToolbarV2.svelte';
   import { IsMobile } from '#lib/hooks/is-mobile.svelte.ts';
+  import { poll } from '#lib/poll.ts';
+  import {
+    formatSpotifyRetryTime,
+    spotifyCooldownMessage,
+    spotifyIsCoolingDown,
+    spotifyShouldShowHealthNotice,
+    spotifyTokenMessage
+  } from '#lib/spotify-health.ts';
 
   let status = $state<SpotifyStatusResponse | null>(null);
   let credentials = $state<SpotifyCredentialsResponse | null>(null);
@@ -188,6 +196,19 @@
     void loadStatus();
   });
 
+  async function refreshSpotifyHealth() {
+    try {
+      status = await fetchSpotifyStatus();
+    } catch {
+      // Keep the last known health while temporarily offline; this request never touches Spotify.
+    }
+  }
+
+  $effect(() => poll(refreshSpotifyHealth, 60_000));
+
+  const spotifyCoolingDown = $derived(spotifyIsCoolingDown(status));
+  const spotifyRetryAt = $derived(formatSpotifyRetryTime(status?.coordinator?.cooldownUntil));
+
   // Read OAuth callback query params, set banner, clean the URL, then reload status.
   $effect(() => {
     const connected = page.url.searchParams.get('spotify_connected');
@@ -208,6 +229,7 @@
 
   /** Replace the list with the page at `offset` (a desktop page turn, a first load, a retry). */
   async function loadLikedSongs(offset: number) {
+    if (spotifyCoolingDown) return;
     const req = ++likedRequest;
     isLoadingLiked = true;
     isLoadingMore = false;
@@ -230,7 +252,7 @@
 
   /** A phone's next page, appended to what is on screen. */
   async function loadMoreLiked() {
-    if (isLoadingLiked || isLoadingMore || !hasMoreLiked) return;
+    if (spotifyCoolingDown || isLoadingLiked || isLoadingMore || !hasMoreLiked) return;
     const req = ++likedRequest;
     isLoadingMore = true;
     loadMoreError = null;
@@ -284,6 +306,7 @@
   });
 
   async function loadPlaylists() {
+    if (spotifyCoolingDown) return;
     isLoadingPlaylists = true;
     playlistsError = null;
     try {
@@ -425,6 +448,42 @@
   {/if}
 {/snippet}
 
+{#snippet spotifyHealthNotice()}
+  {#if spotifyShouldShowHealthNotice(status)}
+    <div
+      role="status"
+      class="bg-warning/15 text-warning-text text-subheadline mx-4 my-2 rounded-xl px-4 py-3 text-left md:mx-7 md:text-sm"
+    >
+      {#if status?.tokenExpired}
+        <p class="font-medium">{spotifyTokenMessage()}</p>
+      {/if}
+      {#if spotifyCoolingDown}
+        <p class="font-medium">{spotifyCooldownMessage(status?.coordinator?.reason)}</p>
+        {#if spotifyRetryAt}
+          <p class="mt-1">Retry time: {spotifyRetryAt} (your local time).</p>
+        {/if}
+      {:else if (status?.collectionReads?.deferredReads ?? 0) > 0}
+        <p class="font-medium">Spotify requests are eligible to resume.</p>
+      {/if}
+      {#if (status?.coordinator?.queuedPermits ?? 0) > 0 || (status?.coordinator?.inFlight ?? 0) > 0}
+        <p class="mt-1">
+          {status?.coordinator?.queuedPermits ?? 0} requests waiting for a permit · {status
+            ?.coordinator?.inFlight ?? 0} in progress.
+        </p>
+      {/if}
+      {#if (status?.collectionReads?.deferredReads ?? 0) > 0}
+        <p class="mt-1">
+          {status?.collectionReads?.deferredReads} of your saved collection reads are deferred{#if formatSpotifyRetryTime(status?.collectionReads?.nextEligibleAt)}
+            until {formatSpotifyRetryTime(status?.collectionReads?.nextEligibleAt)} local time{/if}.
+          They resume automatically; this page’s current list may still need a refresh.
+        </p>
+      {:else}
+        <p class="mt-1">No saved collection reads are waiting right now.</p>
+      {/if}
+    </div>
+  {/if}
+{/snippet}
+
 <!-- The option that qualifies the add, then the account action. Adding (the liked songs, or a
      playlist from its card) takes a one-time snapshot unless this is ticked; then the source keeps
      being fetched — new likes, or songs added to the playlist later. The menu stays open on a
@@ -511,6 +570,7 @@
   <div class="flex min-h-0 flex-1 flex-col">
     <ScrollArea class="min-h-0 flex-1" viewportClass="overscroll-contain">
       <PageToolbarV2 title="Spotify" meta={isLoadingStatus ? undefined : 'Not connected'} />
+      {@render spotifyHealthNotice()}
       {#if isLoadingStatus}
         <div role="status" class="flex justify-center py-20">
           <Loader2 class="text-muted-foreground size-8 animate-spin" aria-hidden="true" />
@@ -628,6 +688,7 @@
       {#if oauthBanner}
         <div class="px-4 pt-2 pb-2 md:px-7">{@render oauthNotice()}</div>
       {/if}
+      {@render spotifyHealthNotice()}
 
       {#if spotifyTab === 'liked'}
         {#if likedError}
@@ -644,6 +705,17 @@
           </div>
         {:else if isLoadingLiked}
           <TrackListSkeleton />
+        {:else if likedTotal === null}
+          <EmptyState
+            icon={Heart}
+            title={spotifyCoolingDown ? 'Waiting for Spotify' : 'Load liked songs'}
+            hint={spotifyCoolingDown
+              ? 'Your liked songs have not loaded yet. Requests will be available after the retry time.'
+              : 'Load your Spotify liked songs.'}
+            action={spotifyCoolingDown
+              ? undefined
+              : { label: 'Load liked songs', onclick: () => loadLikedSongs(0) }}
+          />
         {:else}
           <div
             class="text-muted-foreground border-separator hidden items-center gap-3 border-b px-3 py-2 text-xs md:mx-4 md:flex"
@@ -717,6 +789,17 @@
         </div>
       {:else if isLoadingPlaylists}
         <PlaylistGridSkeleton />
+      {:else if !playlistsLoaded}
+        <EmptyState
+          icon={ListMusic}
+          title={spotifyCoolingDown ? 'Waiting for Spotify' : 'Load playlists'}
+          hint={spotifyCoolingDown
+            ? 'Your playlists have not loaded yet. Requests will be available after the retry time.'
+            : 'Load the playlists you make or follow on Spotify.'}
+          action={spotifyCoolingDown
+            ? undefined
+            : { label: 'Load playlists', onclick: loadPlaylists }}
+        />
       {:else if filteredPlaylists.length === 0}
         {#if playlistSearchQuery}
           <EmptyState

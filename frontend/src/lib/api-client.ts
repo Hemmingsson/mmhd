@@ -3663,6 +3663,17 @@ export interface SpotifyStatusResponse {
   connectedAt?: string | null;
   hasCredentials: boolean;
   tokenExpired: boolean;
+  coordinator?: {
+    isCoolingDown: boolean;
+    cooldownUntil: string | null;
+    reason: 'quota_exceeded' | 'rate_limited' | 'unknown' | null;
+    queuedPermits: number;
+    inFlight: number;
+  };
+  collectionReads?: {
+    deferredReads: number;
+    nextEligibleAt: string | null;
+  };
 }
 
 export interface SpotifyConnectResponse {

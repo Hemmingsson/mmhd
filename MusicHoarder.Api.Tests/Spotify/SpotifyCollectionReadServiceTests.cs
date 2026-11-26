@@ -6,6 +6,38 @@ namespace MusicHoarder.Api.Tests.Spotify;
 public class SpotifyCollectionReadServiceTests
 {
     [Fact]
+    public async Task HealthIsOwnerScopedExpiresAtEligibilityAndMakesNoUpstreamCalls()
+    {
+        var clock = new ManualTimeProvider(new DateTimeOffset(2026, 11, 26, 12, 0, 0, TimeSpan.Zero));
+        var api = new PageApi
+        {
+            PlaylistPage = (offset, _) => offset == 0
+                ? Task.FromResult(Page(100, offset, "first"))
+                : Task.FromException<SpotifyPlaylistTracksResponse>(new SpotifyRateLimitException(TimeSpan.FromMinutes(3)))
+        };
+        var reader = new SpotifyCollectionReadService(api, clock);
+        var owner = Guid.NewGuid();
+        var otherOwner = Guid.NewGuid();
+
+        await reader.ReadPlaylistAsync(owner, "p");
+        var callsAfterRead = (api.VersionCalls, api.TrackCalls);
+
+        var ownerHealth = reader.GetHealth(owner);
+        var otherHealth = reader.GetHealth(otherOwner);
+        Assert.Equal(1, ownerHealth.DeferredReads);
+        Assert.Equal(clock.GetUtcNow() + TimeSpan.FromMinutes(3), ownerHealth.NextEligibleAt);
+        Assert.Equal(0, otherHealth.DeferredReads);
+        Assert.Null(otherHealth.NextEligibleAt);
+        Assert.Equal(callsAfterRead, (api.VersionCalls, api.TrackCalls));
+
+        clock.Advance(TimeSpan.FromMinutes(3));
+        var eligibleHealth = reader.GetHealth(owner);
+        Assert.Equal(1, eligibleHealth.DeferredReads);
+        Assert.Equal(clock.GetUtcNow(), eligibleHealth.NextEligibleAt);
+        Assert.Equal(callsAfterRead, (api.VersionCalls, api.TrackCalls));
+    }
+
+    [Fact]
     public async Task RateLimitRetainsCompletedPagesAndResumesWhenEligible()
     {
         var clock = new ManualTimeProvider(new DateTimeOffset(2026, 11, 26, 12, 0, 0, TimeSpan.Zero));
