@@ -29,6 +29,9 @@ public sealed partial class CatalogIngestor(
     /// </summary>
     private static readonly SemaphoreSlim WriteLock = new(1, 1);
 
+    private static bool WriteTransactionSupported(DbContext context) =>
+        !string.Equals(context.Database.ProviderName, "Microsoft.EntityFrameworkCore.InMemory", StringComparison.Ordinal);
+
     private async Task<T> SerializedAsync<T>(Func<Task<T>> write, CancellationToken ct)
     {
         await WriteLock.WaitAsync(ct);
@@ -36,12 +39,19 @@ public sealed partial class CatalogIngestor(
         {
             var trackedBefore = db.ChangeTracker.Entries()
                 .ToDictionary(e => e.Entity, e => e.State, ReferenceEqualityComparer.Instance);
+            if (!WriteTransactionSupported(db))
+                return await InvokeWriteAsync(write, trackedBefore, ct);
+
+            await using var tx = await db.Database.BeginTransactionAsync(ct);
             try
             {
-                return await write();
+                var result = await write();
+                await tx.CommitAsync(ct);
+                return result;
             }
             catch
             {
+                await tx.RollbackAsync(ct);
                 ForgetFailedWrite(trackedBefore);
                 throw;
             }
@@ -49,6 +59,19 @@ public sealed partial class CatalogIngestor(
         finally
         {
             WriteLock.Release();
+        }
+    }
+
+    private async Task<T> InvokeWriteAsync<T>(Func<Task<T>> write, Dictionary<object, EntityState> trackedBefore, CancellationToken ct)
+    {
+        try
+        {
+            return await write();
+        }
+        catch
+        {
+            ForgetFailedWrite(trackedBefore);
+            throw;
         }
     }
 
@@ -660,6 +683,15 @@ public sealed partial class CatalogIngestor(
 
         if (latest is not null && latest.PayloadHash == hash)
             return;
+
+        var prior = await db.CatalogRawSnapshots
+            .FirstOrDefaultAsync(s => s.ResourceKind == resourceKind && s.DiscogsId == discogsId && s.PayloadHash == hash, ct);
+        if (prior is not null)
+        {
+            prior.FetchedAtUtc = now;
+            prior.MapperVersion = MapperVersion;
+            return;
+        }
 
         db.CatalogRawSnapshots.Add(new CatalogRawSnapshot
         {
