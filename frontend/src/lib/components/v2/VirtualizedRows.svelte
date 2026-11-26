@@ -74,16 +74,14 @@
     const resetScroll = previousItems !== undefined && currentItems !== previousItems;
     previousItems = currentItems;
     untrack(() => {
+      const scrollElement = resetScroll ? findScrollElement() : null;
+      // Decide against the previous extent before a filter replaces the row count.
+      const wasInsideList =
+        scrollElement !== null &&
+        scrollElement.scrollTop >= scrollMargin &&
+        scrollElement.scrollTop < scrollMargin + $virtualizer.getTotalSize();
       $virtualizer.setOptions(options);
-      if (resetScroll) {
-        const scrollElement = findScrollElement();
-        if (
-          scrollElement &&
-          scrollElement.scrollTop >= scrollMargin &&
-          scrollElement.scrollTop < scrollMargin + $virtualizer.getTotalSize()
-        )
-          scrollElement.scrollTop = scrollMargin;
-      }
+      if (scrollElement && wasInsideList) scrollElement.scrollTop = scrollMargin;
     });
   });
 
