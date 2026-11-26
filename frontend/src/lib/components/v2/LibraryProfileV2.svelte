@@ -1,6 +1,6 @@
 <script lang="ts">
   import CatalogImageGallery from '#lib/catalog/components/CatalogImageGallery.svelte';
-  import { libraryProfileCatalogHref, profileLinkInAppHref } from '#lib/catalog/links.ts';
+  import { profileLinkInAppHref } from '#lib/catalog/links.ts';
   import {
     countryName,
     fetchLibraryProfile,
@@ -14,9 +14,6 @@
   }: { lookup?: ReturnType<typeof fetchLibraryProfile>; kind: 'artist' | 'label'; name: string } =
     $props();
   const profile = $derived(lookup ?? fetchLibraryProfile(kind, name));
-  function linkName(url: string) {
-    return new URL(url).hostname.replace(/^www\./, '');
-  }
 </script>
 
 {#snippet related(title: string, links: ProfileLink[], entity: 'artist' | 'label')}
@@ -37,7 +34,6 @@
   <p class="text-muted-foreground text-sm">Loading profile…</p>
 {:then data}
   {#if data}
-    {@const catalogHref = libraryProfileCatalogHref(kind, data)}
     <section aria-label="{kind} profile" class="profile">
       {#if data.images?.length}
         <div class="w-40">
@@ -78,15 +74,6 @@
         {#if data.variations.length}<div>
             <dt>Name variations</dt>
             <dd>{data.variations.join(', ')}</dd>
-          </div>{/if}
-        {#if data.links.length || catalogHref}<div>
-            <dt>Links</dt>
-            <dd class="flex flex-wrap gap-x-3">
-              {#if catalogHref}<a href={catalogHref}>Open in catalog</a>{/if}
-              {#each data.links as link (link)}<a href={link} target="_blank" rel="noreferrer"
-                  >{linkName(link)} ↗</a
-                >{/each}
-            </dd>
           </div>{/if}
       </dl>
     </section>

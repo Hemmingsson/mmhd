@@ -37,11 +37,11 @@
   import ArtistShelvesV2 from '#lib/components/v2/ArtistShelvesV2.svelte';
   import TrackRowMenu, { activateTrack } from '#lib/components/v2/TrackRowMenu.svelte';
   import TrackRowText from '#lib/components/v2/TrackRowText.svelte';
-  import DiscogsEditions from '#lib/catalog/components/DiscogsEditions.svelte';
+  import ArtistCatalogV2 from '#lib/components/v2/ArtistCatalogV2.svelte';
+  import CatalogJointArtistSections from '#lib/catalog/components/CatalogJointArtistSections.svelte';
   import { fetchLibraryProfile } from '#lib/library/library-profile.ts';
   import LibraryProfileV2 from './LibraryProfileV2.svelte';
   import ArtistActionsV2 from '#lib/components/v2/ArtistActionsV2.svelte';
-  import ArtistDiscographyV2 from '#lib/components/v2/ArtistDiscographyV2.svelte';
   import { ArtistPageState } from '#lib/stores/artist-page.svelte.ts';
   import { popularSongs, releaseCaption } from '#lib/artist-discography.ts';
   import type { ArtistRelease } from '#lib/api-client.ts';
@@ -661,7 +661,7 @@
     popularExpanded = false;
   });
 
-  // The catalog side is administration (it queues downloads), so only an admin's page asks for it.
+  // Discogs curation and acquisition remain administration-only.
   async function loadArtistProfile(name: string) {
     try {
       return await fetchLibraryProfile('artist', name);
@@ -1420,20 +1420,20 @@
       {/if}
 
       {#if showCatalog}
-        {#await artistProfile then profile}
-          {#if profile?.discogsId}
-            {#key profile.discogsId}<DiscogsEditions kind="artist" id={profile.discogsId} />{/key}
-            <details>
-              <summary>Deezer discography</summary><ArtistDiscographyV2
-                state={artistPage}
-                hrefFor={releaseHref}
-                {compact}
-              />
-            </details>
-          {:else}
-            <ArtistDiscographyV2 state={artistPage} hrefFor={releaseHref} {compact} />
-          {/if}
-        {/await}
+        <div class="flex flex-col gap-7 px-4 md:px-0">
+          <ArtistCatalogV2
+            profile={artistProfile}
+            state={artistPage}
+            hrefFor={releaseHref}
+            {compact}
+          />
+        </div>
+      {/if}
+
+      {#if isArtistView}
+        <div class="flex flex-col gap-7 px-4 md:px-0">
+          <CatalogJointArtistSections artistName={artistName ?? ''} />
+        </div>
       {/if}
 
       <!-- An artist you follow but own nothing of has only the catalog to show; no empty grid. -->

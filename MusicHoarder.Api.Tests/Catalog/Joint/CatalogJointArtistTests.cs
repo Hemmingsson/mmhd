@@ -433,10 +433,24 @@ public class CatalogJointArtistTests
         await using var db = ArtistTestKit.NewContext();
         var service = Service(db, DeezerWith(), SpotifyWith());
 
-        Assert.Equal(400, ((IStatusCodeHttpResult)await CatalogEndpoints.GetJointArtistSection("discogs", "x", null, service, default)).StatusCode);
-        Assert.Equal(400, ((IStatusCodeHttpResult)await CatalogEndpoints.GetJointArtistSection("spotify", " ", null, service, default)).StatusCode);
-        Assert.Equal(400, ((IStatusCodeHttpResult)await CatalogEndpoints.GetJointArtistSection("spotify", "Daft Punk", 0, service, default)).StatusCode);
-        Assert.IsAssignableFrom<IValueHttpResult>(await CatalogEndpoints.GetJointArtistSection("spotify", "Daft Punk", null, service, default));
+        var viewer = new TestCurrentUserAccessor(TestCurrentUserAccessor.FriendUser);
+        Assert.Equal(400, ((IStatusCodeHttpResult)await CatalogEndpoints.GetJointArtistSection("discogs", "x", null, service, viewer, default)).StatusCode);
+        Assert.Equal(400, ((IStatusCodeHttpResult)await CatalogEndpoints.GetJointArtistSection("spotify", " ", null, service, viewer, default)).StatusCode);
+        Assert.Equal(400, ((IStatusCodeHttpResult)await CatalogEndpoints.GetJointArtistSection("spotify", "Daft Punk", 0, service, viewer, default)).StatusCode);
+        Assert.IsAssignableFrom<IValueHttpResult>(await CatalogEndpoints.GetJointArtistSection("spotify", "Daft Punk", null, service, viewer, default));
+    }
+
+    [Fact]
+    public async Task JointArtistReadRequiresSignInButAllowsMembers()
+    {
+        await using var db = ArtistTestKit.NewContext();
+        var service = Service(db, DeezerWith(), SpotifyWith());
+
+        Assert.Equal(401, ((IStatusCodeHttpResult)await CatalogEndpoints.GetJointArtistSection(
+            "spotify", "Daft Punk", null, service, new TestCurrentUserAccessor(), default)).StatusCode);
+        Assert.IsAssignableFrom<IValueHttpResult>(await CatalogEndpoints.GetJointArtistSection(
+            "spotify", "Daft Punk", null, service,
+            new TestCurrentUserAccessor(TestCurrentUserAccessor.FriendUser), default));
     }
 
     [Fact]

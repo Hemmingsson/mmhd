@@ -5,7 +5,6 @@ import {
   catalogRefHref,
   classificationBrowseHref,
   discogsBracketEntityHref,
-  libraryProfileCatalogHref,
   profileLinkInAppHref
 } from './links.ts';
 
@@ -55,7 +54,13 @@ describe('catalog entity href builders', () => {
     }
   });
 
-  it('prefers catalog ids when the graph already holds the row', () => {
+  it('uses Listen details for named graph rows and catalog IDs only when names are absent', () => {
+    expect(catalogRefHref('label', { id: 12, discogsId: 827, name: 'Warp' })).toBe(
+      '/labels?name=Warp'
+    );
+    expect(catalogRefHref('artist', { id: 7, discogsId: 42, name: 'Aphex Twin' })).toBe(
+      '/library?artist=Aphex%20Twin'
+    );
     expect(catalogRefHref('label', { id: 12, discogsId: 827 })).toBe('/catalog/labels/12');
     expect(catalogRefHref('artist', { id: 7, discogsId: 42 })).toBe('/catalog/artists/7');
   });
@@ -70,14 +75,13 @@ describe('catalog entity href builders', () => {
     expect(catalogDiscogsEntityHref('release', 2748670)).toBe('/catalog/discogs/releases/2748670');
   });
 
-  it('routes library profiles to catalog or discogs open paths', () => {
-    expect(libraryProfileCatalogHref('label', { catalogId: 9, discogsId: 3 })).toBe(
-      '/catalog/labels/9'
+  it('uses Listen detail routes when a credit has only an entity name', () => {
+    expect(catalogRefHref('label', { id: null, discogsId: null, name: 'Studio Barnhus' })).toBe(
+      '/labels?name=Studio%20Barnhus'
     );
-    expect(libraryProfileCatalogHref('artist', { catalogId: null, discogsId: 45 })).toBe(
-      '/catalog/discogs/artists/45'
+    expect(catalogRefHref('artist', { id: null, discogsId: null, name: 'Abdulla Rashim' })).toBe(
+      '/library?artist=Abdulla%20Rashim'
     );
-    expect(libraryProfileCatalogHref('label', {})).toBeNull();
   });
 
   it('shapes library profile links from discogs urls', () => {
@@ -91,7 +95,7 @@ describe('catalog entity href builders', () => {
         { name: 'Warp', url: 'https://www.discogs.com/label/3' },
         { catalogId: 9, entity: 'label' }
       )
-    ).toBe('/catalog/labels/9');
+    ).toBe('/labels?name=Warp');
   });
 
   it('maps bracket references to in-app routes', () => {
@@ -101,5 +105,16 @@ describe('catalog entity href builders', () => {
     expect(discogsBracketEntityHref('a', undefined, 'Example Artist')).toBe(
       '/catalog?tab=artists&q=Example%20Artist'
     );
+  });
+});
+
+describe('Listen entity links', () => {
+  it('opens known and unknown artists and labels in their Listen detail routes', () => {
+    expect(
+      profileLinkInAppHref({ name: 'Artist B', url: 'https://example.com' }, { entity: 'artist' })
+    ).toBe('/library?artist=Artist%20B');
+    expect(
+      profileLinkInAppHref({ name: 'Label X', url: 'https://example.com' }, { entity: 'label' })
+    ).toBe('/labels?name=Label%20X');
   });
 });

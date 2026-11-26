@@ -8,6 +8,7 @@
   import * as AlertDialog from '#lib/components/ui/alert-dialog/index.ts';
 
   import CatalogReleaseCard from '#lib/catalog/components/CatalogReleaseCard.svelte';
+  import CatalogArtistNameLink from './CatalogArtistNameLink.svelte';
   import { compareDiscogsEditions } from '#lib/catalog/discogs-edition-sort.ts';
   import { discogsDiscographyItemHref } from '#lib/catalog/discogs-discography-href.ts';
   import type { CatalogDiscographyItemDto as LabelEdition } from '#lib/catalog/types.ts';
@@ -159,11 +160,14 @@
         row.owned && 'border-l-primary border-l-2 pl-2'
       )}
     >
-      <CatalogReleaseCard
-        item={row}
-        href={discogsDiscographyItemHref(row)}
-        class="min-w-0 flex-1"
-      />
+      <div class="min-w-0 flex-1">
+        <CatalogReleaseCard item={row} href={discogsDiscographyItemHref(row)} class="min-w-0" />
+        {#if kind === 'label' && row.artistDisplay}
+          <p class="text-muted-foreground text-footnote -mt-1 px-2 pb-2 md:text-xs">
+            Artist · <CatalogArtistNameLink name={row.artistDisplay} />
+          </p>
+        {/if}
+      </div>
       <Button
         variant="default"
         size="icon"

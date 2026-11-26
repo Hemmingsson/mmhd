@@ -14,5 +14,7 @@ describe('artist catalog', () => {
     });
     expect(body).toContain('Discography unavailable');
     expect(body).toContain('Retry');
+    expect(body).not.toContain('Open in catalog');
+    expect(body).not.toContain('>Get<');
   });
 });

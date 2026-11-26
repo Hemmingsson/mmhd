@@ -5,7 +5,7 @@
   import { isAdmin } from '#lib/auth/capabilities.ts';
   import DiscogsEditions from '#lib/catalog/components/DiscogsEditions.svelte';
   import CatalogArtistNameLink from '#lib/catalog/components/CatalogArtistNameLink.svelte';
-  import { libraryProfileCatalogHref, profileLinkInAppHref } from '#lib/catalog/links.ts';
+  import { profileLinkInAppHref } from '#lib/catalog/links.ts';
   import {
     fetchLibraryProfile,
     countryName,
@@ -107,14 +107,6 @@
               entity: 'label'
             })}{#if childHref}<a href={childHref}>{child.name}</a>{:else}{child.name}{/if}{/each}
         </p>{/if}
-      {#if data}
-        {@const catalogHref = libraryProfileCatalogHref('label', data)}
-        <div class="links">
-          {#if catalogHref}<a href={catalogHref}>Open in catalog</a>{/if}
-          {#each data.links as link (link)}<a href={link} target="_blank" rel="noreferrer"
-              >{new URL(link).hostname.replace(/^www\./, '')} ↗</a
-            >{/each}
-        </div>{/if}
       {#if selected}<small
           >{selected.albums.length} albums · {tracks.length} tracks · {artists.length} artists in your
           library</small
@@ -315,11 +307,6 @@
   header a {
     color: var(--primary);
     text-decoration: underline;
-  }
-  .links {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 0.2rem 0.75rem;
   }
   input {
     width: 100%;

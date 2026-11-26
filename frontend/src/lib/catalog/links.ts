@@ -7,6 +7,7 @@ export type CatalogGraphEntityKind = 'artist' | 'label' | 'release' | 'master';
 type CatalogGraphRef = {
   id?: number | null;
   discogsId?: number | null;
+  name?: string | null;
 };
 
 type Classification = NonNullable<CatalogReleaseDetailDto['classifications']>[number];
@@ -37,21 +38,13 @@ export function catalogMasterHref(id: number): string {
   return `/catalog/masters/${id}`;
 }
 
-/** Resolved library profile row (Listen) — catalog id first, else in-app Discogs open. */
-export function libraryProfileCatalogHref(
-  kind: 'artist' | 'label',
-  profile: { catalogId?: number | null; discogsId?: number | null }
-): string | null {
-  if (profile.catalogId != null && profile.catalogId > 0) {
-    return kind === 'artist'
-      ? catalogArtistHref(profile.catalogId)
-      : catalogLabelHref(profile.catalogId);
-  }
-  const discogsId = profile.discogsId;
-  if (discogsId != null && discogsId > 0) {
-    return catalogDiscogsEntityHref(kind, discogsId);
-  }
-  return null;
+/** Listen detail routes stay in the library context and can resolve unowned names on demand. */
+export function listenEntityHref(entity: 'artist' | 'label', name: string): string | null {
+  const value = name.trim();
+  if (!value) return null;
+  const query = entity === 'artist' ? 'artist' : 'name';
+  const path = entity === 'artist' ? '/library' : '/labels';
+  return `${path}?${query}=${encodeURIComponent(value)}`;
 }
 
 /** In-app open path that Ensures a Discogs row when the catalog graph has no local id yet. */
@@ -61,6 +54,8 @@ export function catalogDiscogsEntityHref(kind: CatalogGraphEntityKind, discogsId
 
 /** Catalog edge: prefer a reconciled row, else the in-app Discogs open route. */
 export function catalogRefHref(entity: 'artist' | 'label', ref: CatalogGraphRef): string | null {
+  const listenHref = listenEntityHref(entity, ref.name ?? '');
+  if (listenHref) return listenHref;
   if (ref.id != null && ref.id > 0) {
     return entity === 'artist' ? catalogArtistHref(ref.id) : catalogLabelHref(ref.id);
   }
@@ -68,7 +63,7 @@ export function catalogRefHref(entity: 'artist' | 'label', ref: CatalogGraphRef)
   if (discogsId != null && discogsId > 0) {
     return catalogDiscogsEntityHref(entity, discogsId);
   }
-  return null;
+  return listenEntityHref(entity, ref.name ?? '');
 }
 
 export function parseDiscogsProfileUrl(url: string): {
@@ -90,11 +85,7 @@ export function profileLinkInAppHref(
   link: ProfileLink,
   opts?: { catalogId?: number | null; entity?: 'artist' | 'label' }
 ): string | null {
-  if (opts?.catalogId != null && opts.catalogId > 0 && opts.entity) {
-    return opts.entity === 'artist'
-      ? catalogArtistHref(opts.catalogId)
-      : catalogLabelHref(opts.catalogId);
-  }
+  if (opts?.entity) return listenEntityHref(opts.entity, link.name);
   const parsed = parseDiscogsProfileUrl(link.url);
   if (!parsed) return null;
   return catalogDiscogsEntityHref(parsed.kind, parsed.discogsId);

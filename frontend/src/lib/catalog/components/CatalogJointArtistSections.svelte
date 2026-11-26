@@ -1,7 +1,11 @@
 <script lang="ts">
   import { toast } from 'svelte-sonner';
   import { acquireArtistReleases } from '#lib/api-client.ts';
-  import { fetchJointArtistSection, queueSpotifyAlbum } from '#lib/catalog/api.ts';
+  import {
+    fetchJointArtistSection,
+    fetchLibraryArtistId,
+    queueSpotifyAlbum
+  } from '#lib/catalog/api.ts';
   import {
     JOINT_SOURCE_LABEL,
     JOINT_SOURCES,
@@ -23,7 +27,7 @@
 
   type Props = {
     /** Local catalog artist id, when known, so the backend can use stored external ids and Discogs discography for homonym disambiguation. */
-    artistId?: number;
+    artistId?: number | null;
     /** The artist being viewed; the sources are matched to this name, not to a library row. */
     artistName: string;
   };
@@ -39,25 +43,44 @@
   let busy = $state<Record<string, boolean>>({});
   let queued = $state<Record<string, boolean>>({});
   let loadToken = 0;
+  let resolvedArtistId: number | undefined;
+
+  async function loadArtistSections(
+    idSource: number | null | undefined,
+    name: string,
+    token: number
+  ) {
+    if (!name.trim()) return;
+    let id: number | null | undefined;
+    try {
+      id = idSource === undefined ? await fetchLibraryArtistId(name) : idSource;
+    } catch {
+      id = null;
+    }
+    if (token !== loadToken) return;
+    resolvedArtistId = id != null && id > 0 ? id : undefined;
+    await loadJointSections(
+      name,
+      (source, artist) => fetchJointArtistSection(source, artist, resolvedArtistId),
+      (section) => {
+        if (token !== loadToken) return;
+        states = states.map((s) =>
+          s.source === section.source ? { source: s.source, state: 'loaded', section } : s
+        );
+      }
+    );
+  }
 
   $effect(() => {
-    const id = artistId;
+    const idSource = artistId;
     const name = artistName;
     const token = ++loadToken;
     states = JOINT_SOURCES.map((source) => ({ source, state: 'loading' }));
     expanded = {};
     busy = {};
     queued = {};
-    void loadJointSections(
-      name,
-      (source, artist) => fetchJointArtistSection(source, artist, id),
-      (section) => {
-        if (token !== loadToken) return;
-        states = states.map((s) =>
-          s.source === section.source ? { source: section.source, state: 'loaded', section } : s
-        );
-      }
-    );
+    resolvedArtistId = undefined;
+    void loadArtistSections(idSource, name, token);
     return () => {
       loadToken++;
     };
@@ -70,20 +93,20 @@
   }
 
   async function retry(source: CatalogJointSource) {
-    const id = artistId;
+    const id = resolvedArtistId;
     const name = artistName;
     const token = loadToken;
     states = states.map((s) => (s.source === source ? { source, state: 'loading' } : s));
     const section = await loadJointSection(source, name, (s, artist) =>
       fetchJointArtistSection(s, artist, id)
     );
-    if (token !== loadToken || name !== artistName || id !== artistId) return;
+    if (token !== loadToken || name !== artistName || id !== resolvedArtistId) return;
     states = states.map((s) => (s.source === source ? { source, state: 'loaded', section } : s));
   }
 
   async function get(section: CatalogJointSectionDto, release: CatalogJointReleaseDto) {
     const key = releaseKey(section, release);
-    const id = artistId;
+    const id = resolvedArtistId;
     const name = artistName;
     const token = loadToken;
     busy[key] = true;
@@ -100,16 +123,16 @@
               source: 'spotify',
               data: await queueSpotifyAlbum(name, release.editionIds, release.kind)
             });
-      if (token !== loadToken || name !== artistName || id !== artistId) return;
+      if (token !== loadToken || name !== artistName || id !== resolvedArtistId) return;
       if (outcome.done) queued[key] = true;
       if (outcome.tone === 'error') toast.error(outcome.message);
       else if (outcome.tone === 'success') toast.success(outcome.message);
       else toast(outcome.message);
     } catch (err) {
-      if (token !== loadToken || name !== artistName || id !== artistId) return;
+      if (token !== loadToken || name !== artistName || id !== resolvedArtistId) return;
       toast.error(err instanceof Error ? err.message : 'Could not queue this release.');
     } finally {
-      if (token === loadToken && name === artistName && id === artistId) {
+      if (token === loadToken && name === artistName && id === resolvedArtistId) {
         busy[key] = false;
       }
     }
