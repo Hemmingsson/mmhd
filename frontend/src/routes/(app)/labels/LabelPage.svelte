@@ -4,6 +4,8 @@
   import { page } from '$app/state';
   import { isAdmin } from '#lib/auth/capabilities.ts';
   import DiscogsEditions from '#lib/catalog/components/DiscogsEditions.svelte';
+  import CatalogArtistNameLink from '#lib/catalog/components/CatalogArtistNameLink.svelte';
+  import { libraryProfileCatalogHref, profileLinkInAppHref } from '#lib/catalog/links.ts';
   import {
     fetchLibraryProfile,
     countryName,
@@ -86,21 +88,28 @@
       <h1>{name}</h1>
       {#if data?.country}<p>{countryName(data.country)}</p>{/if}
       {#if data?.profile}<p class="bio">
-          {#each profileParts(data.profile) as part, i (i)}{#if part.href}<a
-                href={part.href}
-                target="_blank"
-                rel="noreferrer">{part.text}</a
+          {#each profileParts(data.profile) as part, i (i)}{#if part.href}<a href={part.href}
+                >{part.text}</a
               >{:else}{part.text}{/if}{/each}
         </p>{/if}
-      {#if data?.parent}<p>Parent label · <a href={data.parent.url}>{data.parent.name}</a></p>{/if}
+      {#if data?.parent}
+        {@const parentHref = profileLinkInAppHref(data.parent, {
+          entity: 'label'
+        })}
+        <p>
+          Parent label · {#if parentHref}<a href={parentHref}>{data.parent.name}</a
+            >{:else}{data.parent.name}{/if}
+        </p>
+      {/if}
       {#if data?.sublabels?.length}<p>
           Sublabels · {#each data.sublabels as child, i (child.url)}{#if i},
-            {/if}<a href={child.url}>{child.name}</a>{/each}
+            {/if}{@const childHref = profileLinkInAppHref(child, { entity: 'label' })}{#if childHref}<a
+                href={childHref}>{child.name}</a
+              >{:else}{child.name}{/if}{/each}
         </p>{/if}
       {#if data}<div class="links">
-          {#if data.discogsUrl}<a href={data.discogsUrl} target="_blank" rel="noreferrer"
-              >Discogs ↗</a
-            >{/if}
+          {@const catalogHref = libraryProfileCatalogHref('label', data)}
+          {#if catalogHref}<a href={catalogHref}>Open in catalog</a>{/if}
           {#each data.links as link (link)}<a href={link} target="_blank" rel="noreferrer"
               >{new URL(link).hostname.replace(/^www\./, '')} ↗</a
             >{/each}
@@ -169,14 +178,16 @@
       {:else}<p>No credited tracks.</p>{/each}
       <h2>Artists</h2>
       {#each artists as name (name)}
-        <a class="item" href={'/library?artist=' + encodeURIComponent(name)}>
-          {@render image(
-            name,
-            '/api/mh/api/artists/image?v=2&name=' + encodeURIComponent(name),
-            true
-          )}
-          <strong>{name}</strong>
-        </a>
+        <div class="item">
+          <a href={'/library?artist=' + encodeURIComponent(name)} class="shrink-0">
+            {@render image(
+              name,
+              '/api/mh/api/artists/image?v=2&name=' + encodeURIComponent(name),
+              true
+            )}
+          </a>
+          <strong><CatalogArtistNameLink name={name} /></strong>
+        </div>
       {:else}<p>No credited artists.</p>{/each}
     {:else if loading}<p>Loading library…</p>{:else if error}<button onclick={retry}
         >Retry loading library</button

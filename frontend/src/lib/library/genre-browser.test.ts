@@ -30,11 +30,11 @@ describe('library profiles', () => {
   it('links Discogs references without interpreting arbitrary markup', () => {
     expect(profileParts('Founded by [a=Example Artist] on [l123].')).toContainEqual({
       text: 'Example Artist',
-      href: 'https://www.discogs.com/search/?type=artist&q=Example%20Artist'
+      href: '/catalog?tab=artists&q=Example%20Artist'
     });
     expect(profileParts('[l123]')).toContainEqual({
       text: 'label 123',
-      href: 'https://www.discogs.com/label/123'
+      href: '/catalog/discogs/labels/123'
     });
   });
 });

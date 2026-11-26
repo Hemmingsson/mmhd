@@ -1,5 +1,13 @@
 import { describe, expect, it } from 'vitest';
-import { classificationBrowseHref } from './links.ts';
+import type { ProfileLink } from '#lib/library/library-profile.ts';
+import {
+  catalogDiscogsEntityHref,
+  catalogRefHref,
+  classificationBrowseHref,
+  discogsBracketEntityHref,
+  libraryProfileCatalogHref,
+  profileLinkInAppHref
+} from './links.ts';
 
 describe('catalog links', () => {
   it('routes broad genres to the styles catalog', () => {
@@ -26,5 +34,74 @@ describe('catalog links', () => {
         genreId: null
       })
     ).toBe('/catalog?tab=releases&style=Dub%20Techno');
+  });
+});
+
+describe('catalog entity href builders', () => {
+  it('never returns discogs.com for graph edges', () => {
+    const hrefs = [
+      catalogRefHref('label', { id: 3, discogsId: 99 }),
+      catalogRefHref('label', { id: null, discogsId: 827 }),
+      catalogRefHref('artist', { id: 5, discogsId: 1 }),
+      catalogRefHref('artist', { id: null, discogsId: 42 }),
+      catalogDiscogsEntityHref('label', 827),
+      profileLinkInAppHref({ name: 'Ghostly', url: 'https://www.discogs.com/label/827' }),
+      discogsBracketEntityHref('l', '123'),
+      discogsBracketEntityHref('a', undefined, 'Aphex Twin')
+    ];
+    for (const href of hrefs) {
+      expect(href).toBeTruthy();
+      expect(href).not.toMatch(/discogs\.com/i);
+    }
+  });
+
+  it('prefers catalog ids when the graph already holds the row', () => {
+    expect(catalogRefHref('label', { id: 12, discogsId: 827 })).toBe('/catalog/labels/12');
+    expect(catalogRefHref('artist', { id: 7, discogsId: 42 })).toBe('/catalog/artists/7');
+  });
+
+  it('routes unresolved entities through in-app discogs open paths', () => {
+    expect(catalogRefHref('label', { id: null, discogsId: 827 })).toBe(
+      '/catalog/discogs/labels/827'
+    );
+    expect(catalogRefHref('artist', { id: null, discogsId: 42 })).toBe(
+      '/catalog/discogs/artists/42'
+    );
+    expect(catalogDiscogsEntityHref('release', 2748670)).toBe(
+      '/catalog/discogs/releases/2748670'
+    );
+  });
+
+  it('routes library profiles to catalog or discogs open paths', () => {
+    expect(libraryProfileCatalogHref('label', { catalogId: 9, discogsId: 3 })).toBe(
+      '/catalog/labels/9'
+    );
+    expect(libraryProfileCatalogHref('artist', { catalogId: null, discogsId: 45 })).toBe(
+      '/catalog/discogs/artists/45'
+    );
+    expect(libraryProfileCatalogHref('label', {})).toBeNull();
+  });
+
+  it('shapes library profile links from discogs urls', () => {
+    const parent: ProfileLink = {
+      name: 'EMI',
+      url: 'https://www.discogs.com/label/1000'
+    };
+    expect(profileLinkInAppHref(parent)).toBe('/catalog/discogs/labels/1000');
+    expect(
+      profileLinkInAppHref(
+        { name: 'Warp', url: 'https://www.discogs.com/label/3' },
+        { catalogId: 9, entity: 'label' }
+      )
+    ).toBe('/catalog/labels/9');
+  });
+
+  it('maps bracket references to in-app routes', () => {
+    expect(discogsBracketEntityHref('l', '123')).toBe('/catalog/discogs/labels/123');
+    expect(discogsBracketEntityHref('a', '99')).toBe('/catalog/discogs/artists/99');
+    expect(discogsBracketEntityHref('r', '42')).toBe('/catalog/discogs/releases/42');
+    expect(discogsBracketEntityHref('a', undefined, 'Example Artist')).toBe(
+      '/catalog?tab=artists&q=Example%20Artist'
+    );
   });
 });

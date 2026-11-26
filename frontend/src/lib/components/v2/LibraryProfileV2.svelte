@@ -1,5 +1,6 @@
 <script lang="ts">
   import CatalogImageGallery from '#lib/catalog/components/CatalogImageGallery.svelte';
+  import { libraryProfileCatalogHref, profileLinkInAppHref } from '#lib/catalog/links.ts';
   import {
     countryName,
     fetchLibraryProfile,
@@ -18,13 +19,15 @@
   }
 </script>
 
-{#snippet related(title: string, links: ProfileLink[])}
+{#snippet related(title: string, links: ProfileLink[], entity: 'artist' | 'label')}
   {#if links.length}<div>
       <dt>{title}</dt>
       <dd>
         {#each links as link, i (link.url)}
           {#if i > 0},
-          {/if}<a href={link.url} target="_blank" rel="noreferrer">{link.name}</a>
+          {/if}{@const href = profileLinkInAppHref(link, { entity })}{#if href}<a href={href}
+              >{link.name}</a
+            >{:else}{link.name}{/if}
         {/each}
       </dd>
     </div>{/if}
@@ -61,27 +64,25 @@
         {#if data.profile}<div>
             <dt>Profile</dt>
             <dd class="whitespace-pre-line">
-              {#each profileParts(data.profile) as part, i (i)}{#if part.href}<a
-                    href={part.href}
-                    target="_blank"
-                    rel="noreferrer">{part.text}</a
+              {#each profileParts(data.profile) as part, i (i)}{#if part.href}<a href={part.href}
+                    >{part.text}</a
                   >{:else}{part.text}{/if}{/each}
             </dd>
           </div>{/if}
-        {@render related('Parent label', data.parent ? [data.parent] : [])}
-        {@render related('Aliases', data.aliases)}
-        {@render related('In groups', data.groups)}
-        {@render related('Members', data.members ?? [])}
+        {@render related('Parent label', data.parent ? [data.parent] : [], 'label')}
+        {@render related('Aliases', data.aliases, 'artist')}
+        {@render related('In groups', data.groups, 'artist')}
+        {@render related('Members', data.members ?? [], 'artist')}
+        {@render related('Sublabels', data.sublabels ?? [], 'label')}
         {#if data.variations.length}<div>
             <dt>Name variations</dt>
             <dd>{data.variations.join(', ')}</dd>
           </div>{/if}
-        {#if data.links.length || data.discogsUrl}<div>
+        {@const catalogHref = libraryProfileCatalogHref(kind, data)}
+        {#if data.links.length || catalogHref}<div>
             <dt>Links</dt>
             <dd class="flex flex-wrap gap-x-3">
-              {#if data.discogsUrl}<a href={data.discogsUrl} target="_blank" rel="noreferrer"
-                  >Discogs ↗</a
-                >{/if}
+              {#if catalogHref}<a href={catalogHref}>Open in catalog</a>{/if}
               {#each data.links as link (link)}<a href={link} target="_blank" rel="noreferrer"
                   >{linkName(link)} ↗</a
                 >{/each}

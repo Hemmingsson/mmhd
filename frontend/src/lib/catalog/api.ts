@@ -378,6 +378,14 @@ export function resolveDiscogsMaster(id: number) {
   return requestJson<{ id: number }>(`${BASE}/discogs/masters/${id}/resolve`, { method: 'POST' });
 }
 
+export function resolveDiscogsArtist(id: number) {
+  return requestJson<{ id: number }>(`${BASE}/discogs/artists/${id}/resolve`, { method: 'POST' });
+}
+
+export function resolveDiscogsLabel(id: number) {
+  return requestJson<{ id: number }>(`${BASE}/discogs/labels/${id}/resolve`, { method: 'POST' });
+}
+
 export function queueDiscogsReleases(ids: number[]): Promise<AcquireReleasesResult> {
   return requestJson(`${BASE}/discogs/releases/queue`, {
     method: 'POST',

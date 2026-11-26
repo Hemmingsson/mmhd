@@ -1,5 +1,12 @@
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
-import { catalogImageSrc, parseDiscogsRef, resolveDiscogsMaster, resolveDiscogsRelease } from './api.ts';
+import {
+  catalogImageSrc,
+  parseDiscogsRef,
+  resolveDiscogsArtist,
+  resolveDiscogsLabel,
+  resolveDiscogsMaster,
+  resolveDiscogsRelease
+} from './api.ts';
 import type { CatalogImageDto } from './types.ts';
 
 describe('parseDiscogsRef', () => {
@@ -51,6 +58,12 @@ describe('resolveDiscogs open helpers', () => {
         if (method === 'POST' && url.endsWith('/api/catalog/discogs/masters/565/resolve')) {
           return new Response(JSON.stringify({ id: 12 }), { status: 200 });
         }
+        if (method === 'POST' && url.endsWith('/api/catalog/discogs/artists/45/resolve')) {
+          return new Response(JSON.stringify({ id: 17 }), { status: 200 });
+        }
+        if (method === 'POST' && url.endsWith('/api/catalog/discogs/labels/827/resolve')) {
+          return new Response(JSON.stringify({ id: 31 }), { status: 200 });
+        }
         return new Response('', { status: 404 });
       })
     );
@@ -72,6 +85,22 @@ describe('resolveDiscogs open helpers', () => {
     await expect(resolveDiscogsMaster(565)).resolves.toEqual({ id: 12 });
     expect(fetch).toHaveBeenCalledWith(
       '/api/mh/api/catalog/discogs/masters/565/resolve',
+      expect.objectContaining({ method: 'POST' })
+    );
+  });
+
+  it('resolveDiscogsArtist posts to the catalog ensure endpoint', async () => {
+    await expect(resolveDiscogsArtist(45)).resolves.toEqual({ id: 17 });
+    expect(fetch).toHaveBeenCalledWith(
+      '/api/mh/api/catalog/discogs/artists/45/resolve',
+      expect.objectContaining({ method: 'POST' })
+    );
+  });
+
+  it('resolveDiscogsLabel posts to the catalog ensure endpoint', async () => {
+    await expect(resolveDiscogsLabel(827)).resolves.toEqual({ id: 31 });
+    expect(fetch).toHaveBeenCalledWith(
+      '/api/mh/api/catalog/discogs/labels/827/resolve',
       expect.objectContaining({ method: 'POST' })
     );
   });

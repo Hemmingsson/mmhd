@@ -10,6 +10,7 @@ internal sealed class FakeCatalogFetcher : ICatalogFetcher
     public Dictionary<long, CatalogArtist> Artists { get; } = new();
     public Dictionary<long, CatalogRelease> Releases { get; } = new();
     public Dictionary<long, CatalogMaster> Masters { get; } = new();
+    public Dictionary<long, CatalogLabel> Labels { get; } = new();
     public List<long> EnsuredReleases { get; } = [];
 
     public Task<CatalogArtist?> EnsureArtistAsync(long discogsId, bool withDiscography, bool force = false, CancellationToken ct = default)
@@ -31,8 +32,24 @@ internal sealed class FakeCatalogFetcher : ICatalogFetcher
         return Task.FromResult<CatalogArtist?>(artist);
     }
 
-    public Task<CatalogLabel?> EnsureLabelAsync(long discogsId, bool withReleases, bool force = false, CancellationToken ct = default) =>
-        Task.FromResult<CatalogLabel?>(null);
+    public Task<CatalogLabel?> EnsureLabelAsync(long discogsId, bool withReleases, bool force = false, CancellationToken ct = default)
+    {
+        if (!Labels.TryGetValue(discogsId, out var label))
+        {
+            label = new CatalogLabel
+            {
+                Id = Labels.Count + 1,
+                DiscogsId = discogsId,
+                Name = $"Label {discogsId}",
+                NameKey = CatalogKeys.NameKey($"Label {discogsId}"),
+                FetchState = CatalogFetchState.Fetched,
+                CreatedAtUtc = DateTime.UtcNow,
+            };
+            Labels[discogsId] = label;
+        }
+
+        return Task.FromResult<CatalogLabel?>(label);
+    }
 
     public Task<CatalogMaster?> EnsureMasterAsync(long discogsId, bool withVersions, bool force = false, CancellationToken ct = default)
     {

@@ -15,10 +15,18 @@
   });
 </script>
 
-{#await lookup then id}
+{#await lookup}
+  <a
+    href={`/catalog?tab=artists&q=${encodeURIComponent(name.trim())}`}
+    class={className ?? 'text-primary hover:underline'}>{name}</a
+  >
+{:then id}
   {#if id != null}
     <a href={artistPath(id)} class={className ?? 'text-primary hover:underline'}>{name}</a>
   {:else}
-    <span class={className}>{name}</span>
+    <a
+      href={`/catalog?tab=artists&q=${encodeURIComponent(name.trim())}`}
+      class={className ?? 'text-primary hover:underline'}>{name}</a
+    >
   {/if}
 {/await}

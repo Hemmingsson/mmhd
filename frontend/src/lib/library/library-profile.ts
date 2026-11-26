@@ -1,4 +1,5 @@
 import type { CatalogImageDto } from '#lib/catalog/types.ts';
+import { discogsBracketEntityHref } from '#lib/catalog/links.ts';
 import { API_PREFIX } from '#lib/library-requests.ts';
 
 export interface ProfileLink {
@@ -45,15 +46,13 @@ export function profileParts(text: string) {
   const value = text.replace(/\[\/?(?:b|i|u)\]/gi, '');
   for (const match of value.matchAll(/\[([alrm])(?:(\d+)|=([^\]]+))\]/gi)) {
     parts.push({ text: value.slice(offset, match.index) });
-    const type = { a: 'artist', l: 'label', r: 'release', m: 'master' }[
-      match[1].toLowerCase() as 'a' | 'l' | 'r' | 'm'
-    ];
-    const name = match[3] ?? `${type} ${match[2]}`;
+    const bracket = match[1].toLowerCase() as 'a' | 'l' | 'r' | 'm';
+    const entity = { a: 'artist', l: 'label', r: 'release', m: 'master' }[bracket];
+    const name = match[3] ?? `${entity} ${match[2]}`;
+    const href = discogsBracketEntityHref(bracket, match[2], match[3]);
     parts.push({
       text: name,
-      href: match[2]
-        ? `https://www.discogs.com/${type}/${match[2]}`
-        : `https://www.discogs.com/search/?type=${type}&q=${encodeURIComponent(name)}`
+      ...(href ? { href } : {})
     });
     offset = match.index + match[0].length;
   }

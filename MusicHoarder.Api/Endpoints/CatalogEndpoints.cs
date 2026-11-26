@@ -34,6 +34,8 @@ public static class CatalogEndpoints
         group.MapGet("/discogs/labels/{id:long:min(1)}/releases", ListDiscogsLabelReleases);
         group.MapPost("/discogs/releases/{id:long:min(1)}/resolve", ResolveDiscogsRelease);
         group.MapPost("/discogs/masters/{id:long:min(1)}/resolve", ResolveDiscogsMaster);
+        group.MapPost("/discogs/artists/{id:long:min(1)}/resolve", ResolveDiscogsArtist);
+        group.MapPost("/discogs/labels/{id:long:min(1)}/resolve", ResolveDiscogsLabel);
         group.MapPost("/discogs/releases/queue", QueueDiscogsReleases);
         group.MapGet("/masters", ListMasters);
         group.MapGet("/masters/{id:int}", GetMaster);
@@ -178,6 +180,18 @@ public static class CatalogEndpoints
     {
         var master = await fetcher.EnsureMasterAsync(id, withVersions: false, ct: ct);
         return master == null ? Results.NotFound() : Results.Ok(new { master.Id });
+    }
+
+    internal static async Task<IResult> ResolveDiscogsArtist(long id, ICatalogFetcher fetcher, CancellationToken ct)
+    {
+        var artist = await fetcher.EnsureArtistAsync(id, withDiscography: false, ct: ct);
+        return artist == null ? Results.NotFound() : Results.Ok(new { artist.Id });
+    }
+
+    internal static async Task<IResult> ResolveDiscogsLabel(long id, ICatalogFetcher fetcher, CancellationToken ct)
+    {
+        var label = await fetcher.EnsureLabelAsync(id, withReleases: false, ct: ct);
+        return label == null ? Results.NotFound() : Results.Ok(new { label.Id });
     }
 
     internal static async Task<IResult> QueueDiscogsReleases(long[] releaseIds, ICatalogFetcher fetcher,

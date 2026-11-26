@@ -282,6 +282,54 @@ public class CatalogEndpointsTests
         Assert.Equal(44, id);
     }
 
+    [Fact]
+    public async Task ResolveDiscogsArtist_EnsuresAndReturnsCatalogId()
+    {
+        var fetcher = new FakeCatalogFetcher();
+        const long discogsId = 45;
+        fetcher.Artists[discogsId] = new CatalogArtist
+        {
+            Id = 17,
+            DiscogsId = discogsId,
+            Name = "Aphex Twin",
+            NameKey = CatalogKeys.NameKey("Aphex Twin"),
+            FetchState = CatalogFetchState.Fetched,
+            CreatedAtUtc = DateTime.UtcNow,
+        };
+
+        var result = await CatalogEndpoints.ResolveDiscogsArtist(discogsId, fetcher, default);
+
+        Assert.Equal(StatusCodes.Status200OK, Status(result));
+        var id = System.Text.Json.JsonSerializer.SerializeToElement(((IValueHttpResult)result).Value,
+            new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web))
+            .GetProperty("id").GetInt32();
+        Assert.Equal(17, id);
+    }
+
+    [Fact]
+    public async Task ResolveDiscogsLabel_EnsuresAndReturnsCatalogId()
+    {
+        var fetcher = new FakeCatalogFetcher();
+        const long discogsId = 827;
+        fetcher.Labels[discogsId] = new CatalogLabel
+        {
+            Id = 31,
+            DiscogsId = discogsId,
+            Name = "Warp Records",
+            NameKey = CatalogKeys.NameKey("Warp Records"),
+            FetchState = CatalogFetchState.Fetched,
+            CreatedAtUtc = DateTime.UtcNow,
+        };
+
+        var result = await CatalogEndpoints.ResolveDiscogsLabel(discogsId, fetcher, default);
+
+        Assert.Equal(StatusCodes.Status200OK, Status(result));
+        var id = System.Text.Json.JsonSerializer.SerializeToElement(((IValueHttpResult)result).Value,
+            new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web))
+            .GetProperty("id").GetInt32();
+        Assert.Equal(31, id);
+    }
+
     private static int Status(IResult result) =>
         result is IStatusCodeHttpResult s ? s.StatusCode ?? 0 : 0;
 

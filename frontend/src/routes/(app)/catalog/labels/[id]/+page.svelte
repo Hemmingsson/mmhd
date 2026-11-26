@@ -10,6 +10,7 @@
   import PageToolbarV2 from '#lib/components/v2/PageToolbarV2.svelte';
   import { catalogToolbarBack } from '#lib/catalog/catalog-back.ts';
   import { IsMobile } from '#lib/hooks/is-mobile.svelte.ts';
+  import { catalogRefHref } from '#lib/catalog/links.ts';
   import { profileParts } from '#lib/library/library-profile.ts';
   import { tabMemory } from '#lib/stores/tab-memory.svelte.ts';
 
@@ -66,8 +67,6 @@
           <p class="text-body whitespace-pre-wrap md:text-sm">
             {#each profileParts(detail.profile) as part, i (i)}{#if part.href}<a
                   href={part.href}
-                  target="_blank"
-                  rel="noreferrer"
                   class="text-primary hover:underline">{part.text}</a
                 >{:else}{part.text}{/if}{/each}
           </p>
@@ -109,10 +108,9 @@
         {#if detail.parent}
           <p class="text-body md:text-sm">
             <span class="text-muted-foreground">Parent</span>
-            {#if detail.parent.id != null}
-              <a href="/catalog/labels/{detail.parent.id}" class="text-primary hover:underline"
-                >{detail.parent.name}</a
-              >
+            {@const parentHref = catalogRefHref('label', detail.parent)}
+            {#if parentHref}
+              <a href={parentHref} class="text-primary hover:underline">{detail.parent.name}</a>
             {:else}
               {detail.parent.name}
             {/if}
@@ -124,10 +122,9 @@
             <ul class="flex flex-col gap-1">
               {#each detail.sublabels as sub (sub.discogsId)}
                 <li>
-                  {#if sub.id != null}
-                    <a href="/catalog/labels/{sub.id}" class="text-primary hover:underline"
-                      >{sub.name}</a
-                    >
+                  {@const subHref = catalogRefHref('label', sub)}
+                  {#if subHref}
+                    <a href={subHref} class="text-primary hover:underline">{sub.name}</a>
                   {:else}
                     {sub.name}
                   {/if}

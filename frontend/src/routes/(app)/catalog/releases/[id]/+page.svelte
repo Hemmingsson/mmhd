@@ -7,6 +7,7 @@
   import CatalogImageGallery from '#lib/catalog/components/CatalogImageGallery.svelte';
   import CatalogOwnedBadge from '#lib/catalog/components/CatalogOwnedBadge.svelte';
   import CatalogTracklist from '#lib/catalog/components/CatalogTracklist.svelte';
+  import { catalogRefHref } from '#lib/catalog/links.ts';
   import { catalogAcquireSummary, planCatalogTrackAcquire } from '#lib/catalog/catalog-release-acquire.ts';
   import { countCatalogTracks, formatCatalogFormats, catalogYearLabel } from '#lib/catalog/format.ts';
   import type { CatalogAcquireResultDto, CatalogReleaseDetailDto } from '#lib/catalog/types.ts';
@@ -194,10 +195,9 @@
                   <span class="text-muted-foreground">Label</span>
                   {#each detail.labels as lab, i (lab.label.discogsId + ':' + i)}
                     {#if i > 0}<span>, </span>{/if}
-                    {#if lab.label.id != null}
-                      <a href="/catalog/labels/{lab.label.id}" class="text-primary hover:underline"
-                        >{lab.label.name}</a
-                      >
+                    {@const labelHref = catalogRefHref('label', lab.label)}
+                    {#if labelHref}
+                      <a href={labelHref} class="text-primary hover:underline">{lab.label.name}</a>
                     {:else}
                       {lab.label.name}
                     {/if}
@@ -315,10 +315,9 @@
                     {#if c.entityTypeName}
                       <span class="text-muted-foreground">{c.entityTypeName}: </span>
                     {/if}
-                    {#if c.label.id != null}
-                      <a href="/catalog/labels/{c.label.id}" class="text-primary hover:underline"
-                        >{c.label.name}</a
-                      >
+                    {@const companyHref = catalogRefHref('label', c.label)}
+                    {#if companyHref}
+                      <a href={companyHref} class="text-primary hover:underline">{c.label.name}</a>
                     {:else}
                       {c.label.name}
                     {/if}

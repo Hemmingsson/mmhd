@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { catalogRefHref } from '#lib/catalog/links.ts';
   import { creditDisplayName, groupCreditsByRole } from '#lib/catalog/credits.ts';
   import type { CatalogCreditDto } from '#lib/catalog/types.ts';
   import { cn } from '#lib/utils.ts';
@@ -29,9 +30,10 @@
           <dd class="text-body flex flex-wrap gap-x-2 gap-y-1 md:text-sm">
             {#each group.credits as credit, i (credit.artist.discogsId + ':' + i)}
               {@const name = creditDisplayName(credit)}
-              {#if credit.artist.id != null}
+              {@const href = catalogRefHref('artist', credit.artist)}
+              {#if href}
                 <a
-                  href="/catalog/artists/{credit.artist.id}"
+                  {href}
                   class="text-primary focus-visible:ring-ring rounded-sm hover:underline focus-visible:ring-2 focus-visible:outline-hidden"
                   >{name}</a
                 >

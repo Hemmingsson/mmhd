@@ -5,7 +5,9 @@
   import CatalogImageGallery from '#lib/catalog/components/CatalogImageGallery.svelte';
   import CatalogOwnedBadge from '#lib/catalog/components/CatalogOwnedBadge.svelte';
   import CatalogReleaseCard from '#lib/catalog/components/CatalogReleaseCard.svelte';
+  import { discogsDiscographyItemHref } from '#lib/catalog/discogs-discography-href.ts';
   import { catalogDiscographyListKey } from '#lib/catalog/discography-list-key.ts';
+  import { catalogRefHref } from '#lib/catalog/links.ts';
   import type { CatalogArtistDetailDto, CatalogDiscographyItemDto } from '#lib/catalog/types.ts';
   import { Button } from '#lib/components/ui/button/index.ts';
   import { ScrollArea } from '#lib/components/ui/scroll-area/index.ts';
@@ -45,12 +47,6 @@
     return roleFilter
       ? detail.discography.filter((d) => d.role === roleFilter)
       : detail.discography;
-  }
-
-  function hrefFor(item: CatalogDiscographyItemDto): string {
-    if (item.kind === 'master' && item.masterId != null) return `/catalog/masters/${item.masterId}`;
-    if (item.releaseId != null) return `/catalog/releases/${item.releaseId}`;
-    return '/catalog?tab=releases';
   }
 
   function rememberTitle(name: string) {
@@ -147,9 +143,10 @@
               <ul class="flex flex-col gap-1">
                 {#each section.list as rel (rel.artist.discogsId + rel.kind)}
                   <li>
-                    {#if rel.artist.id != null}
+                    {@const relationHref = catalogRefHref('artist', rel.artist)}
+                    {#if relationHref}
                       <a
-                        href="/catalog/artists/{rel.artist.id}"
+                        href={relationHref}
                         class="text-primary text-body hover:underline md:text-sm"
                         >{rel.artist.name}</a
                       >
@@ -207,7 +204,7 @@
           <ul class="flex flex-col">
             {#each shownOf(detail) as item (catalogDiscographyListKey(item))}
               <li>
-                <CatalogReleaseCard {item} href={hrefFor(item)} />
+                <CatalogReleaseCard {item} href={discogsDiscographyItemHref(item)} />
               </li>
             {/each}
           </ul>
