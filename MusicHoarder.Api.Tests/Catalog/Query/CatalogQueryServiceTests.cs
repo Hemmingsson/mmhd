@@ -232,4 +232,31 @@ public class CatalogQueryServiceTests
         Assert.Equal(detail.Discography.Count(d => d.Owned), detail.Ownership.OwnedReleases);
         Assert.Equal(1, detail.Ownership.OwnedReleases);
     }
+
+    [Fact]
+    public async Task ListArtists_OwnedFirst_RequiresDiscogsReleaseId()
+    {
+        await using var db = CatalogTestKit.NewContext(CatalogTestKit.OwnerA);
+        var owned = CatalogTestKit.SeedDiscogsOnlyRelease(db);
+        var weak = new CatalogArtist { DiscogsId = 9001, Name = "Aaa Weak", NameKey = "aaa weak" };
+        var unowned = new CatalogArtist { DiscogsId = 9002, Name = "Zzz Free", NameKey = "zzz free" };
+        db.CatalogArtists.AddRange(weak, unowned);
+        await db.SaveChangesAsync();
+
+        // Artist id alone (no release) must not count as owned for list ordering / badge.
+        var weakSong = CatalogTestKit.AddOwnedSong(db, CatalogTestKit.OwnerA, owned.Release, "Weak link", weak.DiscogsId);
+        weakSong.DiscogsReleaseId = null;
+        await db.SaveChangesAsync();
+        CatalogTestKit.AddOwnedSong(db, CatalogTestKit.OwnerA, owned.Release, "Real link", owned.Artist.DiscogsId);
+
+        var page = await new CatalogQueryService(db).ListArtistsAsync(new CatalogListQuery { PageSize = 50 });
+        var cards = page.Items.ToDictionary(c => c.DiscogsId);
+        Assert.True(cards[owned.Artist.DiscogsId].OwnedReleaseCount >= 1);
+        Assert.Equal(0, cards[weak.DiscogsId].OwnedReleaseCount);
+        Assert.Equal(0, cards[unowned.DiscogsId].OwnedReleaseCount);
+        var items = page.Items.ToList();
+        Assert.True(
+            items.FindIndex(c => c.DiscogsId == owned.Artist.DiscogsId)
+            < items.FindIndex(c => c.DiscogsId == weak.DiscogsId));
+    }
 }

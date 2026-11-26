@@ -25,15 +25,13 @@ public sealed class CatalogQueryService(MusicHoarderDbContext db, IConfiguration
 
         var total = await q.CountAsync(ct);
 
-        // Owned-first so opening Catalog starts with artists the listener already has.
-        var ownedDiscogsIds = await db.Songs.AsNoTracking()
-            .Where(s => s.DeletedAtUtc == null && s.DiscogsArtistId != null)
-            .Select(s => s.DiscogsArtistId!.Value)
-            .Distinct()
-            .ToListAsync(ct);
-
+        // Owned-first: artists with at least one song linked to a Discogs release.
+        // DiscogsArtistId alone is too weak (enrichment stamps it without a release).
         var page = await q
-            .OrderByDescending(a => ownedDiscogsIds.Contains(a.DiscogsId))
+            .OrderByDescending(a => db.Songs.Any(s =>
+                s.DeletedAtUtc == null
+                && s.DiscogsArtistId == a.DiscogsId
+                && s.DiscogsReleaseId != null))
             .ThenBy(a => a.NameKey).ThenBy(a => a.Id)
             .Skip((query.SafePage - 1) * query.SafePageSize)
             .Take(query.SafePageSize)
@@ -56,9 +54,13 @@ public sealed class CatalogQueryService(MusicHoarderDbContext db, IConfiguration
             .ToDictionaryAsync(x => x.Key, x => x.Count, ct);
 
         var ownedByArtist = await db.Songs.AsNoTracking()
-            .Where(s => s.DeletedAtUtc == null && s.DiscogsArtistId != null && discogsIds.Contains(s.DiscogsArtistId.Value))
+            .Where(s =>
+                s.DeletedAtUtc == null
+                && s.DiscogsArtistId != null
+                && s.DiscogsReleaseId != null
+                && discogsIds.Contains(s.DiscogsArtistId.Value))
             .GroupBy(s => s.DiscogsArtistId!.Value)
-            .Select(g => new { g.Key, Releases = g.Select(s => s.DiscogsReleaseId).Distinct().Count() })
+            .Select(g => new { g.Key, Releases = g.Select(s => s.DiscogsReleaseId!.Value).Distinct().Count() })
             .ToDictionaryAsync(x => x.Key, x => x.Releases, ct);
 
         var thumbs = await PrimaryThumbnailsAsync(CatalogEntityKind.Artist, artistIds, ct);
