@@ -707,6 +707,46 @@ public class WishlistServiceTests
     }
 
     [Fact]
+    public async Task SyncSource_AccountChangeDuringOrderQueryPreservesPublishedOrder()
+    {
+        await using var db = CreateDbContext();
+        var source = new WishlistSource
+        {
+            OwnerUserId = Owner, SourceType = WishlistSourceType.Playlist,
+            SpotifyPlaylistId = "pl", Name = "Playlist", CreatedAtUtc = DateTime.UtcNow,
+        };
+        db.WishlistSources.Add(source);
+        await db.SaveChangesAsync();
+        var api = new FakeSpotifyApi
+        {
+            PlaylistTracks = [Track("a", "A"), Track("b", "B")],
+            Playlists = [new SpotifyPlaylistItem("pl", "Playlist", null, null, 2, null, "v1")],
+        };
+        await CreateService(db, api).SyncSourceAsync(Owner, source, default);
+        var checksum = source.RemoteChecksum;
+        db.ChangeTracker.Clear();
+        source = await db.WishlistSources.SingleAsync();
+        api.PlaylistTracks.Reverse();
+        api.Playlists = [new SpotifyPlaylistItem("pl", "Playlist", null, null, 2, null, "v2")];
+        var switched = false;
+        db.ChangeTracker.Tracked += (_, e) =>
+        {
+            if (e.FromQuery && e.Entry.Entity is WishlistSourceTrack)
+            {
+                switched = true;
+                api.AccountRevision = "reconnected";
+            }
+        };
+
+        await CreateService(db, api).SyncSourceAsync(Owner, source, default);
+
+        Assert.True(switched);
+        db.ChangeTracker.Clear();
+        Assert.Equal(new[] { "a", "b" }, await RecordedSpotifyIdsAsync(db, source.Id));
+        Assert.Equal(checksum, (await db.WishlistSources.SingleAsync()).RemoteChecksum);
+    }
+
+    [Fact]
     public async Task SyncSource_PlaylistSkipsTrackPagesWhenSnapshotIsUnchanged()
     {
         await using var db = CreateDbContext();

@@ -31,6 +31,18 @@ public partial class SpotifyLibraryComparisonService(
             return new Dictionary<string, SpotifyLibraryMatchInfo>(StringComparer.OrdinalIgnoreCase);
 
         var index = await LoadTrackIndexAsync(ct);
+        if (source == SourcePlaylistExport)
+        {
+            // Export only needs fresh local matches. Do not recreate account match rows
+            // after a concurrent disconnect; publication of the file has its own fence.
+            return tracks.Where(t => !string.IsNullOrWhiteSpace(t.SpotifyId))
+                .DistinctBy(t => t.SpotifyId, StringComparer.OrdinalIgnoreCase)
+                .ToDictionary(t => t.SpotifyId, t =>
+                {
+                    var (status, matched, confidence) = SpotifyTrackLibraryMatcher.FindBestMatch(t, index);
+                    return ToApiInfo(status, matched, confidence);
+                }, StringComparer.OrdinalIgnoreCase);
+        }
         var now = DateTime.UtcNow;
 
         using var scope = scopeFactory.CreateScope();
@@ -224,7 +236,7 @@ public partial class SpotifyLibraryComparisonService(
         if (autoLikeEnabled && autoLikeSongIds.Count > 0)
         {
             if (!await collectionReads.IsSnapshotCurrentAsync(snapshot, ct)) return;
-            autoLiked = await AutoLikeMatchedSongsAsync(db, ownerLookup.OwnerUserId, autoLikeSongIds, now, ct);
+            autoLiked = await AutoLikeMatchedSongsAsync(db, ownerLookup.OwnerUserId, autoLikeSongIds, now, snapshot, ct);
         }
 
         var ownerIdSync = ownerLookup.OwnerUserId;
@@ -232,6 +244,7 @@ public partial class SpotifyLibraryComparisonService(
         var settings = await db.SpotifySettings
             .IgnoreQueryFilters()
             .FirstOrDefaultAsync(s => s.OwnerUserId == ownerIdSync, ct);
+        if (!await collectionReads.IsSnapshotCurrentAsync(snapshot, ct)) return;
         if (settings is not null)
         {
             settings.SpotifyLikedMatchTotal = total;
@@ -254,7 +267,7 @@ public partial class SpotifyLibraryComparisonService(
     /// re-enqueues them, and it never removes a like. Returns the number of songs newly liked.
     /// </summary>
     private async Task<int> AutoLikeMatchedSongsAsync(
-        MusicHoarderDbContext db, Guid ownerId, IReadOnlyCollection<int> songIds, DateTime now, CancellationToken ct)
+        MusicHoarderDbContext db, Guid ownerId, IReadOnlyCollection<int> songIds, DateTime now, SpotifyCollectionSnapshot snapshot, CancellationToken ct)
     {
         // IgnoreQueryFilters + explicit owner: this runs from a background sweep with no HttpContext, so
         // the ambient multi-tenant filter would resolve to Guid.Empty and match nothing (see LoadTrackIndexAsync).
@@ -266,7 +279,7 @@ public partial class SpotifyLibraryComparisonService(
                 && songIds.Contains(s.Id))
             .ToListAsync(ct);
 
-        if (toLike.Count == 0)
+        if (toLike.Count == 0 || !await collectionReads.IsSnapshotCurrentAsync(snapshot, ct))
             return 0;
 
         foreach (var song in toLike)

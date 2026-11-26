@@ -11,7 +11,8 @@ public interface ISpotifyLibraryComparisonService
     Task<SpotifyComparisonSummaryResponse> GetSummaryAsync(CancellationToken ct = default);
 
     /// <summary>
-    /// Computes matches for the given tracks, persists to <see cref="Persistence.SpotifyTrackLibraryMatches"/>, returns Spotify id → info.
+    /// Computes matches for the given tracks and returns Spotify id → info. Persists to
+    /// <see cref="Persistence.SpotifyTrackLibraryMatches"/> except for playlist export, which only resolves local entries.
     /// </summary>
     Task<IReadOnlyDictionary<string, SpotifyLibraryMatchInfo>> UpsertMatchesForTracksAsync(
         IReadOnlyList<SpotifyTrackItem> tracks,

@@ -4012,6 +4012,7 @@ partial class MusicHoarderDbContextModelSnapshot : ModelSnapshot
                     .HasColumnType("text");
 
                 b.Property<DateTime?>("ConnectedAtUtc")
+                    .IsConcurrencyToken()
                     .HasColumnType("timestamp with time zone");
 
                 b.Property<Guid>("OwnerUserId")
@@ -4036,6 +4037,7 @@ partial class MusicHoarderDbContextModelSnapshot : ModelSnapshot
                     .HasColumnType("integer");
 
                 b.Property<DateTime?>("TokenExpiresAtUtc")
+                    .IsConcurrencyToken()
                     .HasColumnType("timestamp with time zone");
 
                 b.HasKey("Id");

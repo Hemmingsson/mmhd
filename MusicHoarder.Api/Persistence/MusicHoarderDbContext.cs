@@ -478,6 +478,10 @@ public class MusicHoarderDbContext : DbContext
         {
             entity.HasKey(e => e.Id);
             entity.HasIndex(e => e.OwnerUserId).IsUnique();
+            // Guard the actual UPDATE against reconnect/disconnect and competing token refreshes.
+            // These plaintext timestamps avoid equality over randomized protected-token ciphertext.
+            entity.Property(e => e.ConnectedAtUtc).IsConcurrencyToken();
+            entity.Property(e => e.TokenExpiresAtUtc).IsConcurrencyToken();
 
             if (_secretProtector is not null)
             {

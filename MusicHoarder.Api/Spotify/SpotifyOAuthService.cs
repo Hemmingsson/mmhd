@@ -309,8 +309,17 @@ public class SpotifyOAuthService(
             return false;
 
         settings.UpdateAccessToken(tokens.AccessToken, tokens.ExpiresIn, tokens.RefreshToken);
-        await db.SaveChangesAsync(ct);
-        return true;
+        try
+        {
+            await db.SaveChangesAsync(ct);
+            return true;
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            // The session or token generation changed after the guard query. Never retry
+            // this response against the newer connection's original values.
+            return false;
+        }
     }
 
     private static string DescribeTokenError(System.Net.HttpStatusCode statusCode, string body, string fallback)

@@ -373,6 +373,50 @@ public class SpotifyLibraryComparisonServiceTests
 
     #region Helpers
 
+    [Fact]
+    public async Task ExportMatchResolutionDoesNotPublishComparisonRows()
+    {
+        await using var db = CreateDb();
+        SeedTracks(db, ("spotify:1", "Artist", "Title"));
+        var track = MakeLikedSong("spotify:1", "Artist", "Title");
+        var service = CreateService(db, new StubSpotifyApiService(new(1, 0, 50, [track])));
+
+        var matches = await service.UpsertMatchesForTracksAsync([track], SpotifyLibraryComparisonService.SourcePlaylistExport);
+
+        Assert.Equal(nameof(ComparisonMatchStatus.InLibrary), matches[track.SpotifyId].MatchStatus);
+        Assert.Empty(await db.SpotifyTrackLibraryMatches.ToListAsync());
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task SyncLikedSongsMatches_AccountChangeDuringMutationQueryDoesNotPublish(bool duringLikes)
+    {
+        await using var db = CreateDb();
+        SeedTracks(db, ("spotify:1", "Artist", "Title"));
+        db.SpotifySettings.Add(new SpotifySettings { OwnerUserId = MusicHoarder.Api.Auth.WellKnownUsers.OwnerId });
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+        var api = new StubSpotifyApiService(new(1, 0, 50, [MakeLikedSong("spotify:1", "Artist", "Title")]));
+        var switched = false;
+        db.ChangeTracker.Tracked += (_, e) =>
+        {
+            if (e.FromQuery && (duringLikes ? e.Entry.Entity is SongMetadata : e.Entry.Entity is SpotifySettings))
+            {
+                switched = true;
+                api.AccountRevision = "reconnected";
+            }
+        };
+        var likes = new RecordingLikeEnqueuer();
+        await CreateService(db, api, likes, autoLike: duringLikes).SyncLikedSongsMatchesAsync();
+
+        Assert.True(switched);
+        db.ChangeTracker.Clear();
+        Assert.Null((await db.Songs.SingleAsync()).LikedAtUtc);
+        Assert.Null((await db.SpotifySettings.SingleAsync()).SpotifyLikedMatchTotal);
+        Assert.Empty(likes.Enqueued);
+    }
+
     private static SpotifyTrackItem MakeLikedSong(string spotifyId, string artist, string title) =>
         new(spotifyId, title, artist, "Album", null, 200000, DateTime.UtcNow);
 
@@ -460,7 +504,8 @@ public class SpotifyLibraryComparisonServiceTests
 
     private sealed class StubSpotifyApiService(SpotifyLikedSongsResponse likedSongs) : ISpotifyApiService
     {
-        public Task<string?> GetAccountRevisionAsync(CancellationToken ct = default) => Task.FromResult<string?>("comparison-account");
+        public string? AccountRevision { get; set; } = "comparison-account";
+        public Task<string?> GetAccountRevisionAsync(CancellationToken ct = default) => Task.FromResult(AccountRevision);
         public Task<SpotifyLikedSongsResponse> GetLikedSongsAsync(int offset = 0, int limit = 50, CancellationToken ct = default)
         {
             var items = likedSongs.Items.Skip(offset).Take(limit).ToList();

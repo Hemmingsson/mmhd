@@ -216,7 +216,9 @@ public class WishlistService(
                 .ToDictionaryAsync(w => w.SpotifyTrackId!, w => w.Id, StringComparer.Ordinal, ct);
             if (!await collectionReads.IsSnapshotCurrentAsync(snapshot, ct))
                 return new WishlistSyncResult(source.Id, 0, 0);
-            await RecordSourceTracksAsync(source, OrderedItemIds(remoteOrder, itemIdBySpotifyId), ct);
+            if (!await RecordSourceTracksAsync(source, OrderedItemIds(remoteOrder, itemIdBySpotifyId), ct, snapshot)
+                || !await collectionReads.IsSnapshotCurrentAsync(snapshot, ct))
+                return new WishlistSyncResult(source.Id, 0, 0);
             if (source.SourceType == WishlistSourceType.Playlist)
                 source.RemoteChecksum = SpotifyCollectionReadService.SnapshotFingerprint(
                     snapshot.AccountRevision, snapshot.SnapshotId);
@@ -607,7 +609,8 @@ public class WishlistService(
     /// rows (a track listed twice keeps its first place). Rows are reused by position, so an unchanged
     /// list writes nothing and a track appended at the end is one insert.
     /// </summary>
-    private async Task RecordSourceTracksAsync(WishlistSource source, IReadOnlyList<int> itemIds, CancellationToken ct)
+    private async Task<bool> RecordSourceTracksAsync(WishlistSource source, IReadOnlyList<int> itemIds, CancellationToken ct,
+        SpotifyCollectionSnapshot? spotifySnapshot = null)
     {
         var ordered = itemIds.Distinct().ToList();
         var rows = await db.WishlistSourceTracks
@@ -615,6 +618,9 @@ public class WishlistService(
             .Where(t => t.WishlistSourceId == source.Id)
             .OrderBy(t => t.Position)
             .ToListAsync(ct);
+
+        if (spotifySnapshot is not null && !await collectionReads.IsSnapshotCurrentAsync(spotifySnapshot, ct))
+            return false;
 
         for (var i = 0; i < ordered.Count; i++)
         {
@@ -638,6 +644,7 @@ public class WishlistService(
 
         source.TracksRecordedAtUtc = DateTime.UtcNow;
         await db.SaveChangesAsync(ct);
+        return true;
     }
 
     private sealed record YouTubeVideoIdentity(string Title, string Artist, string? Album, int DurationMs, string? CoverUrl);

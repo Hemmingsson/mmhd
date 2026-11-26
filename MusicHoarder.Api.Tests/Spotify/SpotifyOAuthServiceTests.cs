@@ -480,7 +480,7 @@ public class SpotifyOAuthServiceTests
         await db.SaveChangesAsync();
         var settings = await db.SpotifySettings.SingleAsync();
         var handler = new FakeHttpHandler(HttpStatusCode.OK,
-            """{"access_token":"stale-refresh-response","expires_in":3600,"refresh_token":"old-refresh"}""",
+            """{"access_token":"stale-refresh-response","token_type":"Bearer","expires_in":3600,"refresh_token":"old-refresh"}""",
             () =>
             {
                 settings.AccessToken = "new-account-access";
@@ -495,6 +495,47 @@ public class SpotifyOAuthServiceTests
         Assert.False(result.Success);
         Assert.Equal("new-account-access", settings.AccessToken);
         Assert.Equal("new-account-refresh", settings.RefreshToken);
+    }
+
+    [Theory]
+    [InlineData("reconnect")]
+    [InlineData("disconnect")]
+    [InlineData("rotate")]
+    public async Task RefreshAccessToken_ConcurrentWriteAfterGuardCannotOverwriteTokens(string change)
+    {
+        var name = Guid.NewGuid().ToString("N");
+        await using var db = CreateDb(name);
+        var settings = new SpotifySettings
+        {
+            OwnerUserId = MusicHoarder.Api.Auth.WellKnownUsers.OwnerId,
+            ClientId = "client", ClientSecret = "secret",
+        };
+        settings.StoreTokens("old-access", "old-refresh", 3600);
+        db.SpotifySettings.Add(settings);
+        await db.SaveChangesAsync();
+        var interleaved = false;
+        db.SavingChanges += (_, _) =>
+        {
+            if (interleaved) return;
+            interleaved = true;
+            using var other = CreateDb(name);
+            var current = other.SpotifySettings.Single();
+            if (change == "disconnect") current.ClearTokens();
+            else if (change == "reconnect") current.StoreTokens("new-access", "new-refresh", 7200);
+            else current.UpdateAccessToken("new-access", 7200, "new-refresh");
+            other.SaveChanges();
+        };
+        var service = CreateService(db, new FakeHttpHandler(HttpStatusCode.OK,
+            """{"access_token":"stale-access","token_type":"Bearer","scope":"user-library-read","refresh_token":"stale-refresh","expires_in":3600}"""));
+
+        var result = await service.RefreshAccessTokenAsync();
+
+        Assert.True(interleaved);
+        await using var verify = CreateDb(name);
+        var stored = await verify.SpotifySettings.SingleAsync();
+        Assert.Equal(change == "disconnect" ? null : "new-access", stored.AccessToken);
+        Assert.Equal(change == "disconnect" ? null : "new-refresh", stored.RefreshToken);
+        Assert.False(result.Success);
     }
 
     [Fact]
@@ -535,10 +576,10 @@ public class SpotifyOAuthServiceTests
         Assert.Equal(0, callCount);
     }
 
-    private static MusicHoarderDbContext CreateDb()
+    private static MusicHoarderDbContext CreateDb(string? name = null)
     {
         var options = new DbContextOptionsBuilder<MusicHoarderDbContext>()
-            .UseInMemoryDatabase(Guid.NewGuid().ToString("N"))
+            .UseInMemoryDatabase(name ?? Guid.NewGuid().ToString("N"))
             .Options;
         return new MusicHoarderDbContext(options);
     }
