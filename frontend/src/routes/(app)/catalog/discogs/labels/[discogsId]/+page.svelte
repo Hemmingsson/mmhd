@@ -17,7 +17,8 @@
     void (async () => {
       try {
         const { id } = await resolveDiscogsLabel(discogsId);
-        if (!cancelled) await goto(`/catalog/labels/${id}`, { replaceState: true, invalidateAll: true });
+        if (!cancelled)
+          await goto(`/catalog/labels/${id}`, { replaceState: true, invalidateAll: true });
       } catch {
         if (!cancelled) error = 'Could not open this label in the catalog.';
       }
@@ -29,7 +30,12 @@
 </script>
 
 <div class="bg-background-grouped flex min-h-0 flex-1 flex-col">
-  <PageToolbarV2 title="Label" meta="Opening…" back={{ label: 'Catalog', href: '/catalog' }} grouped />
+  <PageToolbarV2
+    title="Label"
+    meta="Opening…"
+    back={{ label: 'Catalog', href: '/catalog' }}
+    grouped
+  />
   <div class="mx-auto w-full max-w-3xl px-4 py-6 md:px-7">
     {#if error}
       <p class="text-destructive-text text-subheadline" role="alert">{error}</p>

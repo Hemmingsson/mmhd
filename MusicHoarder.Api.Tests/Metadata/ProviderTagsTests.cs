@@ -15,12 +15,12 @@ public class ProviderTagsTests
     }
 
     [Fact]
-    public void Match_preserves_raw_tags_and_unions_canonical_genres()
+    public void Match_keeps_provider_terms_in_tags_and_normalizes_genre()
     {
         var song = new SongMetadata { SourcePath = "/test.flac", FileName = "test.flac", Extension = ".flac", FileSizeBytes = 1, LastModifiedUtc = DateTime.UtcNow, IndexedAtUtc = DateTime.UtcNow, Genre = "Techno", Tags = ["existing tag"] };
         var result = Result("swedish house; House") with { Tags = ["swedish house", "House"] };
         MetadataMerger.ApplyMatch(song, result, .99, 2, .96, null);
-        Assert.Equal("Techno; House", song.Genre);
+        Assert.Equal("House", song.Genre);
         Assert.Equal(new[] { "existing tag", "swedish house", "House" }, song.Tags);
     }
 

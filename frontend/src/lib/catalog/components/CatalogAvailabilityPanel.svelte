@@ -24,8 +24,12 @@
     providerEditionId?: string | null;
     class?: string;
   };
-  let { releaseId, discogsId, providerEditionId = $bindable<string | null>(null), class: className }: Props =
-    $props();
+  let {
+    releaseId,
+    discogsId,
+    providerEditionId = $bindable<string | null>(null),
+    class: className
+  }: Props = $props();
 
   let searchQueued = $state(false);
   let reloadToken = $state(0);

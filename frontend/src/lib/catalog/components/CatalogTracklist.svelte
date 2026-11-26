@@ -44,11 +44,11 @@
       <div class="flex items-center gap-2 md:items-baseline md:gap-3">
         {#if selectable && onToggleTrack}
           <label
-            class="relative grid size-11 shrink-0 place-items-center pointer-coarse:box-content pointer-coarse:p-1.5 pointer-coarse:-m-1.5"
+            class="relative grid size-11 shrink-0 place-items-center pointer-coarse:-m-1.5 pointer-coarse:box-content pointer-coarse:p-1.5"
           >
             <input
               type="checkbox"
-              class="size-[18px] shrink-0 rounded border border-(--border) accent-primary disabled:cursor-not-allowed"
+              class="accent-primary size-[18px] shrink-0 rounded border border-(--border) disabled:cursor-not-allowed"
               checked={isSelected(track.sequence)}
               disabled={track.owned}
               aria-label={`Select ${track.title}`}

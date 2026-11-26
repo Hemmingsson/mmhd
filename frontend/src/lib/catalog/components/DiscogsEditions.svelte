@@ -35,9 +35,7 @@
   let limit = $state(50);
   const ordered = $derived(entries.toSorted((a, b) => compareDiscogsEditions(a, b, sort)));
   const remaining = $derived(
-    ordered.filter(
-      (row) => edition(row) && !finished.has(edition(row)!) && !row.owned
-    )
+    ordered.filter((row) => edition(row) && !finished.has(edition(row)!) && !row.owned)
   );
   async function load() {
     busy = true;
@@ -97,7 +95,9 @@
 <section class="my-6" aria-label="Discogs releases">
   <header class="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
     <h2 class="text-title-2 font-bold md:text-lg">
-      Discogs releases{#if total !== null}<span class="text-muted-foreground font-normal tabular-nums">
+      Discogs releases{#if total !== null}<span
+          class="text-muted-foreground font-normal tabular-nums"
+        >
           · {total}</span
         >{/if}
     </h2>
@@ -109,7 +109,7 @@
         <Button
           variant="tinted"
           size="sm"
-          class="pointer-coarse:min-h-11 rounded-full"
+          class="rounded-full pointer-coarse:min-h-11"
           disabled={busy || error || pending.size > 0}
           aria-busy={pending.size > 0}
           onclick={() => (confirmAll = true)}
@@ -145,7 +145,7 @@
     <Button
       variant="gray"
       size="sm"
-      class="pointer-coarse:min-h-11 rounded-full"
+      class="rounded-full pointer-coarse:min-h-11"
       disabled={busy}
       onclick={() => void load()}
     >
@@ -196,7 +196,7 @@
     <Button
       variant="ghost"
       size="sm"
-      class="text-primary pointer-coarse:min-h-11 my-3 rounded-full"
+      class="text-primary my-3 rounded-full pointer-coarse:min-h-11"
       onclick={() => (limit += 50)}
     >
       Show more releases

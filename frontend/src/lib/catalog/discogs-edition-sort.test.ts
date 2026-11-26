@@ -3,7 +3,8 @@ import { compareDiscogsEditions } from './discogs-edition-sort.ts';
 import type { CatalogDiscographyItemDto } from './types.ts';
 
 const row = (
-  partial: Partial<CatalogDiscographyItemDto> & Pick<CatalogDiscographyItemDto, 'discogsId' | 'title'>
+  partial: Partial<CatalogDiscographyItemDto> &
+    Pick<CatalogDiscographyItemDto, 'discogsId' | 'title'>
 ): CatalogDiscographyItemDto => ({
   kind: 'release',
   masterId: null,

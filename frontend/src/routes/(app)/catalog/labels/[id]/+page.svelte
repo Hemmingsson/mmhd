@@ -35,12 +35,7 @@
 <div class="bg-background-grouped flex min-h-0 flex-1 flex-col">
   <ScrollArea class="min-h-0 flex-1">
     {#await detailPromise}
-      <PageToolbarV2
-        title="Label"
-        meta="Loading…"
-        back={catalogBack}
-        grouped
-      />
+      <PageToolbarV2 title="Label" meta="Loading…" back={catalogBack} grouped />
       <div class="mx-auto flex w-full max-w-3xl flex-col gap-4 px-4 pb-10 md:px-7" aria-busy="true">
         <Skeleton class="aspect-square max-w-xs rounded-xl" />
         <Skeleton class="h-4 w-2/3" />
@@ -106,9 +101,9 @@
           </p>
         {/if}
         {#if detail.parent}
+          {@const parentHref = catalogRefHref('label', detail.parent)}
           <p class="text-body md:text-sm">
             <span class="text-muted-foreground">Parent</span>
-            {@const parentHref = catalogRefHref('label', detail.parent)}
             {#if parentHref}
               <a href={parentHref} class="text-primary hover:underline">{detail.parent.name}</a>
             {:else}
@@ -121,8 +116,8 @@
             <h2 class="text-title-2 mb-2 md:text-lg">Sublabels</h2>
             <ul class="flex flex-col gap-1">
               {#each detail.sublabels as sub (sub.discogsId)}
+                {@const subHref = catalogRefHref('label', sub)}
                 <li>
-                  {@const subHref = catalogRefHref('label', sub)}
                   {#if subHref}
                     <a href={subHref} class="text-primary hover:underline">{sub.name}</a>
                   {:else}
@@ -139,11 +134,7 @@
           />{/key}
       </div>
     {:catch err}
-      <PageToolbarV2
-        title="Label"
-        back={catalogBack}
-        grouped
-      />
+      <PageToolbarV2 title="Label" back={catalogBack} grouped />
       <div class="mx-auto flex w-full max-w-3xl flex-col gap-3 px-4 py-10 md:px-7" role="alert">
         <p class="text-destructive-text text-subheadline md:text-sm">
           {err instanceof Error ? err.message : 'Failed to load label'}

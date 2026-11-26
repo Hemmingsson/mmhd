@@ -52,7 +52,8 @@ export function planCatalogTrackAcquire(
   if (selected.length === 0) {
     return {
       mode: 'abort',
-      message: 'None of the selected rows are queueable tracks. Pick audio tracks, or clear the selection.'
+      message:
+        'None of the selected rows are queueable tracks. Pick audio tracks, or clear the selection.'
     };
   }
 

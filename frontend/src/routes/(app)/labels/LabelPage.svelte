@@ -97,18 +97,19 @@
           entity: 'label'
         })}
         <p>
-          Parent label · {#if parentHref}<a href={parentHref}>{data.parent.name}</a
-            >{:else}{data.parent.name}{/if}
+          Parent label · {#if parentHref}<a href={parentHref}>{data.parent.name}</a>{:else}{data
+              .parent.name}{/if}
         </p>
       {/if}
       {#if data?.sublabels?.length}<p>
           Sublabels · {#each data.sublabels as child, i (child.url)}{#if i},
-            {/if}{@const childHref = profileLinkInAppHref(child, { entity: 'label' })}{#if childHref}<a
-                href={childHref}>{child.name}</a
-              >{:else}{child.name}{/if}{/each}
+            {/if}{@const childHref = profileLinkInAppHref(child, {
+              entity: 'label'
+            })}{#if childHref}<a href={childHref}>{child.name}</a>{:else}{child.name}{/if}{/each}
         </p>{/if}
-      {#if data}<div class="links">
-          {@const catalogHref = libraryProfileCatalogHref('label', data)}
+      {#if data}
+        {@const catalogHref = libraryProfileCatalogHref('label', data)}
+        <div class="links">
           {#if catalogHref}<a href={catalogHref}>Open in catalog</a>{/if}
           {#each data.links as link (link)}<a href={link} target="_blank" rel="noreferrer"
               >{new URL(link).hostname.replace(/^www\./, '')} ↗</a
@@ -186,7 +187,7 @@
               true
             )}
           </a>
-          <strong><CatalogArtistNameLink name={name} /></strong>
+          <strong><CatalogArtistNameLink {name} /></strong>
         </div>
       {:else}<p>No credited artists.</p>{/each}
     {:else if loading}<p>Loading library…</p>{:else if error}<button onclick={retry}

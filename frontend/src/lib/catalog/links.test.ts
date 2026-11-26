@@ -67,9 +67,7 @@ describe('catalog entity href builders', () => {
     expect(catalogRefHref('artist', { id: null, discogsId: 42 })).toBe(
       '/catalog/discogs/artists/42'
     );
-    expect(catalogDiscogsEntityHref('release', 2748670)).toBe(
-      '/catalog/discogs/releases/2748670'
-    );
+    expect(catalogDiscogsEntityHref('release', 2748670)).toBe('/catalog/discogs/releases/2748670');
   });
 
   it('routes library profiles to catalog or discogs open paths', () => {

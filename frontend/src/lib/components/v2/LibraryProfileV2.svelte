@@ -25,7 +25,7 @@
       <dd>
         {#each links as link, i (link.url)}
           {#if i > 0},
-          {/if}{@const href = profileLinkInAppHref(link, { entity })}{#if href}<a href={href}
+          {/if}{@const href = profileLinkInAppHref(link, { entity })}{#if href}<a {href}
               >{link.name}</a
             >{:else}{link.name}{/if}
         {/each}
@@ -37,6 +37,7 @@
   <p class="text-muted-foreground text-sm">Loading profile…</p>
 {:then data}
   {#if data}
+    {@const catalogHref = libraryProfileCatalogHref(kind, data)}
     <section aria-label="{kind} profile" class="profile">
       {#if data.images?.length}
         <div class="w-40">
@@ -78,7 +79,6 @@
             <dt>Name variations</dt>
             <dd>{data.variations.join(', ')}</dd>
           </div>{/if}
-        {@const catalogHref = libraryProfileCatalogHref(kind, data)}
         {#if data.links.length || catalogHref}<div>
             <dt>Links</dt>
             <dd class="flex flex-wrap gap-x-3">

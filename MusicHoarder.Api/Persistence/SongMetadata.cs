@@ -1359,7 +1359,12 @@ public class SongMetadata
             return;
 
         // A new LRC counts as much as new words: a transcription aligned before it must not be shown over it.
-        LyricsTextChangedAtUtc = DateTime.UtcNow;
+        // This is a version stamp compared for equality, so keep it strictly advancing even when two
+        // updates land inside one host clock tick. PostgreSQL stores timestamps at microsecond precision.
+        var changedAtUtc = DateTime.UtcNow;
+        if (LyricsTextChangedAtUtc is { } previous && changedAtUtc <= previous)
+            changedAtUtc = previous.AddTicks(10);
+        LyricsTextChangedAtUtc = changedAtUtc;
 
         // An AI version shown because it was the official words re-timed is a timing of the old text now. The
         // new text is shown instead until it is re-timed (or, for a new LRC, for good).

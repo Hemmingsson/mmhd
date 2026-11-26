@@ -43,7 +43,9 @@ export function libraryProfileCatalogHref(
   profile: { catalogId?: number | null; discogsId?: number | null }
 ): string | null {
   if (profile.catalogId != null && profile.catalogId > 0) {
-    return kind === 'artist' ? catalogArtistHref(profile.catalogId) : catalogLabelHref(profile.catalogId);
+    return kind === 'artist'
+      ? catalogArtistHref(profile.catalogId)
+      : catalogLabelHref(profile.catalogId);
   }
   const discogsId = profile.discogsId;
   if (discogsId != null && discogsId > 0) {
@@ -58,10 +60,7 @@ export function catalogDiscogsEntityHref(kind: CatalogGraphEntityKind, discogsId
 }
 
 /** Catalog edge: prefer a reconciled row, else the in-app Discogs open route. */
-export function catalogRefHref(
-  entity: 'artist' | 'label',
-  ref: CatalogGraphRef
-): string | null {
+export function catalogRefHref(entity: 'artist' | 'label', ref: CatalogGraphRef): string | null {
   if (ref.id != null && ref.id > 0) {
     return entity === 'artist' ? catalogArtistHref(ref.id) : catalogLabelHref(ref.id);
   }
