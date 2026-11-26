@@ -7,7 +7,7 @@
   import CatalogImageGallery from '#lib/catalog/components/CatalogImageGallery.svelte';
   import CatalogOwnedBadge from '#lib/catalog/components/CatalogOwnedBadge.svelte';
   import CatalogTracklist from '#lib/catalog/components/CatalogTracklist.svelte';
-  import { planCatalogTrackAcquire } from '#lib/catalog/catalog-release-acquire.ts';
+  import { catalogAcquireSummary, planCatalogTrackAcquire } from '#lib/catalog/catalog-release-acquire.ts';
   import { countCatalogTracks, formatCatalogFormats, catalogYearLabel } from '#lib/catalog/format.ts';
   import type { CatalogAcquireResultDto, CatalogReleaseDetailDto } from '#lib/catalog/types.ts';
   import { IsMobile } from '#lib/hooks/is-mobile.svelte.ts';
@@ -17,7 +17,10 @@
   import { ScrollArea } from '#lib/components/ui/scroll-area/index.ts';
   import { Skeleton } from '#lib/components/ui/skeleton/index.ts';
   import PageToolbarV2 from '#lib/components/v2/PageToolbarV2.svelte';
+  import { motionFly } from '#lib/motion.ts';
   import { tabMemory } from '#lib/stores/tab-memory.svelte.ts';
+  import { cubicOut } from 'svelte/easing';
+  import { fly } from 'svelte/transition';
 
   const mobile = new IsMobile();
   const id = $derived(Number(page.params.id));
@@ -31,16 +34,6 @@
     if (next.has(sequence)) next.delete(sequence);
     else next.add(sequence);
     selectedTrackSequences = next;
-  }
-
-  function trackAcquireSummary(result: CatalogAcquireResultDto): string {
-    const parts = [
-      result.queued > 0 ? `${result.queued} queued` : '',
-      (result.alreadyOwned ?? 0) > 0 ? `${result.alreadyOwned} owned` : '',
-      (result.alreadyQueued ?? 0) > 0 ? `${result.alreadyQueued} already queued` : '',
-      (result.capped ?? 0) > 0 ? `${result.capped} capped` : ''
-    ].filter(Boolean);
-    return parts.length > 0 ? parts.join(' · ') : (result.message ?? 'No tracks queued');
   }
 
   async function acquireSelectedTracks(
@@ -67,7 +60,7 @@
           : await acquireCatalogRelease(releaseId, { providerEditionId });
       trackAcquireResult = result;
       if (result.status === 'queued' || result.status === 'partial') {
-        toast.success(trackAcquireSummary(result));
+        toast.success(catalogAcquireSummary(result));
         selectedTrackSequences = new Set();
       } else if (result.status === 'unavailable') {
         toast.message(result.message ?? 'Could not queue tracks');
@@ -127,16 +120,25 @@
         {/if}
           <header class="flex flex-col gap-4 sm:flex-row sm:items-start">
             <div class="min-w-0 flex-1 space-y-2">
-              <div class="flex flex-wrap items-center gap-2">
+              <div
+                class="flex flex-wrap items-center gap-2"
+                in:fly={motionFly({ y: 6, duration: 200, easing: cubicOut, opacity: 0 })}
+              >
                 {#if detail.ownership.ownedSongs > 0 || trackCounts.owned > 0}
                   <CatalogOwnedBadge owned />
                   {#if trackCounts.total > 0 && trackCounts.owned > 0 && trackCounts.owned < trackCounts.total}
-                    <span class="text-muted-foreground text-footnote md:text-xs"
-                      >Partial · {trackCounts.owned} of {trackCounts.total} tracks</span
+                    <span
+                      class="mh-crossfade text-muted-foreground text-footnote tabular-nums transition-opacity duration-200 ease-out md:text-xs"
                     >
+                      Partial · <span class="text-foreground">{trackCounts.owned}</span> of
+                      {trackCounts.total} tracks
+                    </span>
                   {/if}
                 {:else}
-                  <span class="text-muted-foreground text-footnote md:text-xs">Catalog only</span>
+                  <span
+                    class="text-muted-foreground-dim mh-crossfade text-footnote transition-opacity duration-200 ease-out md:text-xs"
+                    >Catalog only</span
+                  >
                 {/if}
                 {#if detail.master?.id != null}
                   <a
@@ -237,24 +239,49 @@
 
           <section aria-labelledby="release-tracklist">
             <div class="mb-2 flex flex-wrap items-center justify-between gap-2">
-              <h2 id="release-tracklist" class="text-title-2 md:text-lg">Tracklist</h2>
+              <div class="flex min-w-0 flex-wrap items-center gap-2">
+                <h2 id="release-tracklist" class="text-title-2 md:text-lg">Tracklist</h2>
+                {#if !mobile.current && selectedTrackSequences.size > 0}
+                  <span
+                    class="bg-primary/12 text-primary text-footnote rounded-full px-2.5 py-1 font-medium tabular-nums md:text-xs"
+                    in:fly={motionFly({ y: 4, duration: 160, easing: cubicOut, opacity: 0 })}
+                    out:fly={motionFly({ y: -4, duration: 120, easing: cubicOut, opacity: 0 })}
+                  >
+                    {selectedTrackSequences.size} selected
+                  </span>
+                {/if}
+              </div>
               {#if !mobile.current}
                 <Button
                   variant="tinted"
                   size="sm"
-                  class="rounded-full"
-                  disabled={trackAcquireBusy}
+                  class="rounded-full gap-1.5"
+                  disabled={trackAcquireBusy || !providerEditionId}
+                  aria-busy={trackAcquireBusy}
+                  title={!providerEditionId ? 'Choose a provider edition under Availability' : undefined}
                   onclick={() => void acquireSelectedTracks(detail.id, detail.tracklist)}
                 >
-                  {#if trackAcquireBusy}<LoaderCircle class="size-4 animate-spin" aria-hidden="true" />{/if}
-                  {selectedTrackSequences.size > 0
-                    ? `Queue ${selectedTrackSequences.size} selected`
-                    : 'Queue all tracks'}
+                  {#if trackAcquireBusy}
+                    <LoaderCircle class="size-4 animate-spin" aria-hidden="true" />
+                  {/if}
+                  {#key selectedTrackSequences.size > 0 ? 'some' : 'all'}
+                    <span class="mh-crossfade transition-opacity duration-150 ease-out">
+                      {#if selectedTrackSequences.size > 0}
+                        Queue <span class="tabular-nums">{selectedTrackSequences.size}</span> selected
+                      {:else}
+                        Queue all tracks
+                      {/if}
+                    </span>
+                  {/key}
                 </Button>
               {/if}
             </div>
             {#if !mobile.current && trackAcquireResult?.tracks?.length}
-              <ul class="text-muted-foreground text-footnote mb-3 flex flex-col gap-1 md:text-xs" aria-live="polite">
+              <ul
+                class="text-muted-foreground text-footnote mb-3 flex flex-col gap-1 md:text-xs"
+                aria-live="polite"
+                in:fly={motionFly({ y: 8, duration: 200, easing: cubicOut, opacity: 0 })}
+              >
                 {#each trackAcquireResult.tracks as row (row.sequence + ':' + row.status)}
                   <li>
                     <span class="text-foreground">{row.title}</span>

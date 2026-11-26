@@ -141,9 +141,17 @@ public sealed class CatalogAcquisitionService(
             requeueFailed: true,
             ct);
 
+        var newlyQueued = result.Queued + result.Requeued;
+        // Mirror per-track acquire: "queued" only when something new joined the wishlist.
+        var status = newlyQueued > 0
+            ? "queued"
+            : result.AlreadyOwned > 0 || result.AlreadyQueued > 0
+                ? "partial"
+                : "unavailable";
+
         return new CatalogAcquireResultDto(
-            "queued",
-            result.Queued + result.Requeued,
+            status,
+            newlyQueued,
             chosen.EditionId,
             result.Error,
             purchaseLinks, result.AlreadyOwned, result.AlreadyQueued, result.Capped);

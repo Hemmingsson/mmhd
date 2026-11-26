@@ -92,6 +92,27 @@ public class CatalogAcquisitionServiceTests
         Assert.Equal(CatalogTestKit.OwnerA, call.OwnerId);
     }
 
+    [Fact]
+    public async Task Acquire_AlreadyInFlight_ReportsPartialNotZeroQueued()
+    {
+        await using var db = CatalogTestKit.NewContext();
+        var graph = CatalogTestKit.SeedDiscogsOnlyRelease(db);
+        var deezer = new CatalogFakeDeezer();
+        deezer.Candidates.Add(new DeezerAlbumCandidate("77", graph.Release.Title, graph.Release.ArtistDisplay));
+        deezer.Albums["77"] = Album(graph, "77");
+        var queuer = new RecordingQueuer
+        {
+            Result = new ReleaseQueueResult("Lyot Rmx", 1, Queued: 0, AlreadyOwned: 0, AlreadyQueued: 7, Capped: 0, Requeued: 0)
+        };
+
+        var result = await Create(db, deezer, queuer)
+            .AcquireAsync(CatalogTestKit.OwnerA, graph.Release.Id, "77");
+
+        Assert.Equal("partial", result.Status);
+        Assert.Equal(0, result.Queued);
+        Assert.Equal(7, result.AlreadyQueued);
+    }
+
     [Theory]
     [InlineData("""["LP","Album","Repress"]""", "Deep Cuts", ArtistReleaseKinds.Album)]
     [InlineData("""["12\"","EP"]""", null, ArtistReleaseKinds.Ep)]

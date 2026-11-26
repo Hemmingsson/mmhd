@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { planCatalogTrackAcquire, type CatalogTracklistItem } from './catalog-release-acquire.ts';
+import {
+  catalogAcquireSummary,
+  planCatalogTrackAcquire,
+  type CatalogTracklistItem
+} from './catalog-release-acquire.ts';
 
 function item(overrides: Partial<CatalogTracklistItem> & Pick<CatalogTracklistItem, 'sequence'>): CatalogTracklistItem {
   return {
@@ -11,6 +15,21 @@ function item(overrides: Partial<CatalogTracklistItem> & Pick<CatalogTracklistIt
     ...overrides
   };
 }
+
+describe('catalogAcquireSummary', () => {
+  it('prefers counts over a bare zero-queued success', () => {
+    expect(
+      catalogAcquireSummary({
+        status: 'partial',
+        queued: 0,
+        providerEditionId: '1',
+        message: null,
+        purchaseLinks: [],
+        alreadyQueued: 7
+      })
+    ).toBe('7 already queued');
+  });
+});
 
 describe('planCatalogTrackAcquire', () => {
   it('uses legacy path when nothing is selected', () => {

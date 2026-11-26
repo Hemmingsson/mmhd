@@ -7,6 +7,7 @@
     queueDiscogsReleases
   } from '#lib/catalog/api.ts';
   import { acquireSummary } from '#lib/artist-discography.ts';
+  import { catalogAcquireSummary } from '#lib/catalog/catalog-release-acquire.ts';
   import { formatConfidence } from '#lib/catalog/format.ts';
   import type {
     CatalogAcquireResultDto,
@@ -73,7 +74,11 @@
       });
       acquireResult = result;
       if (result.status === 'queued') {
-        toast.success(result.queued === 1 ? '1 track queued' : `${result.queued} tracks queued`);
+        toast.success(catalogAcquireSummary(result));
+        selectedEdition = null;
+        reloadToken += 1;
+      } else if (result.status === 'partial') {
+        toast.message(catalogAcquireSummary(result));
         selectedEdition = null;
         reloadToken += 1;
       } else if (result.status === 'already-owned') {

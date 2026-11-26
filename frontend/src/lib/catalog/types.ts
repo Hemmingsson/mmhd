@@ -357,7 +357,7 @@ export type CatalogAcquireTrackOutcomeDto = {
   reason?: string | null;
 };
 
-/** Status: "queued", "already-owned", "unavailable" (HTTP 409), "not-found" (404). */
+/** Status: "queued", "partial", "already-owned", "unavailable" (HTTP 409), "not-found" (404). */
 export type CatalogAcquireResultDto = {
   status: string;
   queued: number;

@@ -1,3 +1,5 @@
+import type { CatalogAcquireResultDto } from '#lib/catalog/types.ts';
+
 export type CatalogTracklistItem = {
   sequence: number;
   position: string | null;
@@ -6,6 +8,17 @@ export type CatalogTracklistItem = {
   owned: boolean;
   subTracks: CatalogTracklistItem[];
 };
+
+/** Human summary for edition or per-track acquire toasts. */
+export function catalogAcquireSummary(result: CatalogAcquireResultDto): string {
+  const parts = [
+    result.queued > 0 ? `${result.queued} queued` : '',
+    (result.alreadyOwned ?? 0) > 0 ? `${result.alreadyOwned} owned` : '',
+    (result.alreadyQueued ?? 0) > 0 ? `${result.alreadyQueued} already queued` : '',
+    (result.capped ?? 0) > 0 ? `${result.capped} capped` : ''
+  ].filter(Boolean);
+  return parts.length > 0 ? parts.join(' · ') : (result.message ?? 'No tracks queued');
+}
 
 export type CatalogAcquireTrackPayload = { sequence: number; position: string | null };
 
