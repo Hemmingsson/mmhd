@@ -201,13 +201,18 @@ public class SpotifyCatalogSearchServiceTests
             """{"items":[{"id":"s1","name":"Page 1","album_type":"album","release_date":"2001","artists":[{"name":"A"}]}],"next":"https://api.spotify.com/v1/artists/sp1/albums?offset=50&limit=50"}""");
         failHandler.EnqueueStatus(HttpStatusCode.BadGateway);
         failHandler.EnqueueJsonResponse(
-            """{"items":[{"id":"s1","name":"Recovered","album_type":"album","release_date":"2001","artists":[{"name":"A"}]}],"next":null}""");
+            """{"items":[{"id":"s2","name":"Recovered","album_type":"album","release_date":"2001","artists":[{"name":"A"}]}],"next":null}""");
 
         using var failCache = new MemoryCache(new MemoryCacheOptions());
         var failService = CreateService(failHandler, failCache);
         Assert.Null(await failService.GetArtistAlbumsAsync("cid", "sec", "sp1", CancellationToken.None));
         var recovered = await failService.GetArtistAlbumsAsync("cid", "sec", "sp1", CancellationToken.None);
-        Assert.Equal("Recovered", Assert.Single(recovered!).Name);
+        Assert.NotNull(recovered);
+        Assert.Equal(new[] { "Page 1", "Recovered" }, recovered.Select(x => x.Name));
+        // The successful first page is reused, while the failed page is fetched again.
+        Assert.Equal(4, failHandler.SendCount); // token, page 1, failed page 2, recovered page 2
+        Assert.Equal(recovered, await failService.GetArtistAlbumsAsync("cid", "sec", "sp1", CancellationToken.None));
+        Assert.Equal(4, failHandler.SendCount);
 
         var capHandler = new FakeHttpHandler();
         capHandler.EnqueueJsonResponse("""{"access_token":"tok","token_type":"Bearer","expires_in":3600}""");

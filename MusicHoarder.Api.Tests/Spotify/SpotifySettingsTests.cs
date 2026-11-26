@@ -125,14 +125,14 @@ public class SpotifySettingsTests
     }
 
     [Fact]
-    public void StoreTokens_DoesNotOverwriteExistingConnectedAt()
+    public void StoreTokens_ReconnectReplacesExistingConnectedAt()
     {
         var originalConnectedAt = DateTime.UtcNow.AddHours(-1);
         var settings = new SpotifySettings {     OwnerUserId = MusicHoarder.Api.Auth.WellKnownUsers.OwnerId, ConnectedAtUtc = originalConnectedAt };
 
         settings.StoreTokens("access", "refresh", 3600);
 
-        Assert.Equal(originalConnectedAt, settings.ConnectedAtUtc);
+        Assert.True(settings.ConnectedAtUtc > originalConnectedAt);
     }
 
     [Fact]

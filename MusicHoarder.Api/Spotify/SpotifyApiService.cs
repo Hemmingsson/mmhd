@@ -94,7 +94,9 @@ public class SpotifyApiService(
             await EnsureAccountRevisionAsync(accountRevision, ct);
             if (cache.TryGetValue(playlistsCacheKey, out cached) && cached is not null) return cached;
 
-            playlistProgress.TryGetValue(progressKey, out var progress);
+            PlaylistProgress? progress;
+            lock (playlistGateLock)
+                playlistProgress.TryGetValue(progressKey, out progress);
             var items = progress?.Items.ToList() ?? [];
             var nextUrl = progress?.NextUrl ?? $"{BaseUrl}/me/playlists?limit=50";
             var pages = 0;
@@ -123,17 +125,20 @@ public class SpotifyApiService(
                         var total = progress?.Total ?? page.Total;
                         if (items.Count <= MaxResumablePlaylists)
                         {
-                            playlistProgress[progressKey] = new PlaylistProgress(items.ToArray(), nextUrl, firstIds, total);
-                            while (playlistProgress.Count > MaxPlaylistProgressEntries)
+                            progress = new PlaylistProgress(items.ToArray(), nextUrl, firstIds, total);
+                            lock (playlistGateLock)
                             {
-                                var oldest = playlistProgress.Keys.First(key => key != progressKey);
-                                playlistProgress.Remove(oldest);
+                                playlistProgress[progressKey] = progress;
+                                while (playlistProgress.Count > MaxPlaylistProgressEntries)
+                                {
+                                    var oldest = playlistProgress.Keys.First(key => key != progressKey);
+                                    playlistProgress.Remove(oldest);
+                                }
                             }
-                            progress = playlistProgress[progressKey];
                         }
                         else
                         {
-                            playlistProgress.Remove(progressKey);
+                            lock (playlistGateLock) playlistProgress.Remove(progressKey);
                             progress = null;
                         }
                     }
@@ -148,13 +153,13 @@ public class SpotifyApiService(
 
             await EnsureAccountRevisionAsync(accountRevision, ct);
             var response = new SpotifyPlaylistsResponse(items);
-            playlistProgress.Remove(progressKey);
+            lock (playlistGateLock) playlistProgress.Remove(progressKey);
             cache.Set(playlistsCacheKey, response, PlaylistsCacheTtl);
             return response;
         }
         catch (SpotifyAccountChangedException)
         {
-            playlistProgress.Remove(progressKey);
+            lock (playlistGateLock) playlistProgress.Remove(progressKey);
             throw;
         }
         finally
