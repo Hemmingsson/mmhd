@@ -88,41 +88,42 @@ for (const horizontal of [false, true]) {
       expect(document.activeElement?.textContent).toBe(`Last ${index - 1}`);
       await unmount(component);
     });
-    if (!horizontal) {
-      it('returns a shrunken list to its own origin from a deep position', async () => {
-        const viewport = setup(false);
-        const component = mount(Harness, { target: viewport });
-        await settle();
-        viewport.scrollTop = 32_000;
-        viewport.dispatchEvent(new Event('scroll'));
-        await settle();
-
-        viewport.querySelector('button')!.click();
-        await settle();
-
-        expect(
-          viewport.querySelectorAll<HTMLElement>('[data-virtual-count]')[0]?.dataset.virtualCount
-        ).toBe('10');
-        expect(viewport.scrollTop).toBe(2_000);
-        await unmount(component);
-        vi.restoreAllMocks();
-      });
-
-      it('does not move the shared viewport when a different list is in view', async () => {
-        const viewport = setup(false);
-        const component = mount(Harness, { target: viewport });
-        await settle();
-        viewport.scrollTop = 72_000;
-        viewport.dispatchEvent(new Event('scroll'));
-        await settle();
-
-        viewport.querySelector('button')!.click();
-        await settle();
-
-        expect(viewport.scrollTop).toBe(72_000);
-        await unmount(component);
-        vi.restoreAllMocks();
-      });
-    }
   });
 }
+
+describe('vertical filter scrolling', () => {
+  it('returns a shrunken list to its own origin from a deep position', async () => {
+    const viewport = setup(false);
+    const component = mount(Harness, { target: viewport });
+    await settle();
+    viewport.scrollTop = 32_000;
+    viewport.dispatchEvent(new Event('scroll'));
+    await settle();
+
+    viewport.querySelector('button')!.click();
+    await settle();
+
+    expect(
+      viewport.querySelectorAll<HTMLElement>('[data-virtual-count]')[0]?.dataset.virtualCount
+    ).toBe('10');
+    expect(viewport.scrollTop).toBe(2_000);
+    await unmount(component);
+    vi.restoreAllMocks();
+  });
+
+  it('does not move the shared viewport when a different list is in view', async () => {
+    const viewport = setup(false);
+    const component = mount(Harness, { target: viewport });
+    await settle();
+    viewport.scrollTop = 72_000;
+    viewport.dispatchEvent(new Event('scroll'));
+    await settle();
+
+    viewport.querySelector('button')!.click();
+    await settle();
+
+    expect(viewport.scrollTop).toBe(72_000);
+    await unmount(component);
+    vi.restoreAllMocks();
+  });
+});

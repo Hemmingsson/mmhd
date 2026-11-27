@@ -7,7 +7,7 @@ describe('library profile requests', () => {
     vi.stubGlobal(
       'fetch',
       vi.fn((_input: RequestInfo | URL, init?: RequestInit) => {
-        receivedSignal = init?.signal as AbortSignal;
+        receivedSignal = init?.signal ?? null;
         return new Promise<Response>((_resolve, reject) => {
           receivedSignal?.addEventListener(
             'abort',
