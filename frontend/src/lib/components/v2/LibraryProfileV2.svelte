@@ -25,7 +25,7 @@
       <dd>
         {#each links as link, i (link.url)}
           {#if i > 0},
-          {/if}{@const href = profileLinkInAppHref(link, { entity })}{#if href}<a href={href}
+          {/if}{@const href = profileLinkInAppHref(link, { entity })}{#if href}<a {href}
               >{link.name}</a
             >{:else}{link.name}{/if}
         {/each}

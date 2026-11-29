@@ -5,7 +5,9 @@ import {
   type CatalogTracklistItem
 } from './catalog-release-acquire.ts';
 
-function item(overrides: Partial<CatalogTracklistItem> & Pick<CatalogTracklistItem, 'sequence'>): CatalogTracklistItem {
+function item(
+  overrides: Partial<CatalogTracklistItem> & Pick<CatalogTracklistItem, 'sequence'>
+): CatalogTracklistItem {
   return {
     position: String(overrides.sequence),
     title: `Row ${overrides.sequence}`,
@@ -38,10 +40,7 @@ describe('planCatalogTrackAcquire', () => {
   });
 
   it('aborts when only non-audio rows are selected', () => {
-    const tracklist = [
-      item({ sequence: 1, type: 'index' }),
-      item({ sequence: 2, type: 'track' })
-    ];
+    const tracklist = [item({ sequence: 1, type: 'index' }), item({ sequence: 2, type: 'track' })];
     const plan = planCatalogTrackAcquire(new Set([1]), tracklist);
     expect(plan.mode).toBe('abort');
   });

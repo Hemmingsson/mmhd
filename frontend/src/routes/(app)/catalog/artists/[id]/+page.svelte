@@ -33,7 +33,7 @@
   let roleFilter = $state<string | null>(null);
 
   $effect(() => {
-    id;
+    void id;
     roleFilter = null;
   });
 
@@ -65,12 +65,7 @@
 <div class="bg-background-grouped flex min-h-0 flex-1 flex-col">
   <ScrollArea class="min-h-0 flex-1">
     {#await detailPromise}
-      <PageToolbarV2
-        title="Artist"
-        meta="Loading…"
-        back={catalogBack}
-        grouped
-      />
+      <PageToolbarV2 title="Artist" meta="Loading…" back={catalogBack} grouped />
       <div class="mx-auto flex w-full max-w-3xl flex-col gap-4 px-4 pb-10 md:px-7" aria-busy="true">
         <Skeleton class="aspect-square max-w-xs rounded-xl" />
         <Skeleton class="h-4 w-2/3" />

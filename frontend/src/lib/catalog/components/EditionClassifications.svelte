@@ -15,7 +15,7 @@
       {@const href = classificationBrowseHref(term)}
       <li>
         {#if href}
-          <a href={href} class="text-primary hover:underline">{term.original}</a>
+          <a {href} class="text-primary hover:underline">{term.original}</a>
         {:else}
           {term.original}
         {/if}

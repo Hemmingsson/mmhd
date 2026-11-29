@@ -2,6 +2,12 @@
 # Format, lint and typecheck the frontend files this push changes, in a few seconds, so the
 # common failures show up before CI. CI still runs everything; this only fails earlier.
 # Installed by `bun install` in frontend/ (the `prepare` script sets core.hooksPath).
+# Prefer Homebrew bash when present: this hook uses mapfile (bash 4+); macOS /bin/bash is 3.2.
+if [[ ${BASH_VERSINFO[0]} -lt 4 ]] && [[ -x /opt/homebrew/bin/bash ]]; then
+  exec /opt/homebrew/bin/bash "$0" "$@"
+elif [[ ${BASH_VERSINFO[0]} -lt 4 ]] && [[ -x /usr/local/bin/bash ]]; then
+  exec /usr/local/bin/bash "$0" "$@"
+fi
 set -euo pipefail
 
 root=$(git rev-parse --show-toplevel)

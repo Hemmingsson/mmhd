@@ -14,9 +14,7 @@
       ? `${artist.releaseCount} release${artist.releaseCount === 1 ? '' : 's'}`
       : null
   );
-  const unloaded = $derived(
-    artist.fetchState === 'Listed' || artist.fetchState === 'listed'
-  );
+  const unloaded = $derived(artist.fetchState === 'Listed' || artist.fetchState === 'listed');
 </script>
 
 <a

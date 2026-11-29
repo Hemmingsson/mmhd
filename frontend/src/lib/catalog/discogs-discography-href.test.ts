@@ -3,7 +3,8 @@ import type { CatalogDiscographyItemDto } from './types.ts';
 import { discogsDiscographyItemHref } from './discogs-discography-href.ts';
 
 function item(
-  partial: Partial<CatalogDiscographyItemDto> & Pick<CatalogDiscographyItemDto, 'kind' | 'discogsId' | 'title'>
+  partial: Partial<CatalogDiscographyItemDto> &
+    Pick<CatalogDiscographyItemDto, 'kind' | 'discogsId' | 'title'>
 ): CatalogDiscographyItemDto {
   return {
     masterId: null,
