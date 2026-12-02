@@ -50,10 +50,12 @@ public static class CatalogEndpoints
         return app;
     }
 
-    private static async Task RefreshDetailAsync(Func<CancellationToken, Task> refresh, CancellationToken ct)
+    private static readonly TimeSpan DetailTimeout = TimeSpan.FromSeconds(90);
+
+    private static async Task RefreshDetailAsync(Func<CancellationToken, Task> refresh, CancellationToken ct, TimeSpan? timeout = null)
     {
         using var budget = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        budget.CancelAfter(TimeSpan.FromSeconds(90));
+        budget.CancelAfter(timeout ?? DetailTimeout);
         try
         {
             await refresh(budget.Token);
@@ -226,11 +228,14 @@ public static class CatalogEndpoints
         [AsParameters] CatalogReleaseQuery query, ICatalogQueryService catalog, CancellationToken ct) =>
         Results.Ok(await catalog.ListReleasesAsync(query, ct));
 
-    internal static async Task<IResult> GetRelease(int id, ICatalogQueryService catalog, ICatalogFetcher fetcher, CancellationToken ct)
+    internal static Task<IResult> GetRelease(int id, ICatalogQueryService catalog, ICatalogFetcher fetcher, CancellationToken ct) =>
+        GetReleaseWithBudget(id, catalog, fetcher, ct, DetailTimeout);
+
+    internal static async Task<IResult> GetReleaseWithBudget(int id, ICatalogQueryService catalog, ICatalogFetcher fetcher, CancellationToken ct, TimeSpan timeout)
     {
         var dto = await catalog.GetReleaseAsync(id, ct);
         if (dto is null) return Results.NotFound();
-        await RefreshDetailAsync(token => fetcher.EnsureReleaseAsync(dto.DiscogsId, ct: token), ct);
+        await RefreshDetailAsync(token => fetcher.RefreshReleaseDetailAsync(dto.DiscogsId, token, ct), ct, timeout);
         return Results.Ok(await catalog.GetReleaseAsync(id, ct));
     }
 

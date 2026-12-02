@@ -283,9 +283,8 @@ public sealed class CatalogBackfillService(
         {
             var releases = await db.CatalogReleases
                 .AsNoTracking()
-                .Where(r => r.FetchState == CatalogFetchState.Fetched
-                    && r.RefreshAfterUtc != null
-                    && r.RefreshAfterUtc <= now
+                .Where(r => ((r.FetchState == CatalogFetchState.Fetched && r.RefreshAfterUtc <= now)
+                    || (r.FetchState == CatalogFetchState.Failed && r.FetchedAtUtc != null))
                     && r.DiscogsId > cursorId)
                 .OrderBy(r => r.DiscogsId)
                 .Select(r => r.DiscogsId)
