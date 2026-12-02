@@ -5,20 +5,35 @@
   import CatalogImageGallery from '#lib/catalog/components/CatalogImageGallery.svelte';
   import CatalogOwnedBadge from '#lib/catalog/components/CatalogOwnedBadge.svelte';
   import CatalogReleaseCard from '#lib/catalog/components/CatalogReleaseCard.svelte';
+  import { catalogDiscographyListKey } from '#lib/catalog/discography-list-key.ts';
   import type { CatalogArtistDetailDto, CatalogDiscographyItemDto } from '#lib/catalog/types.ts';
   import { Button } from '#lib/components/ui/button/index.ts';
   import { ScrollArea } from '#lib/components/ui/scroll-area/index.ts';
   import { Skeleton } from '#lib/components/ui/skeleton/index.ts';
   import FilterChip from '#lib/components/v2/FilterChip.svelte';
   import PageToolbarV2 from '#lib/components/v2/PageToolbarV2.svelte';
+  import { catalogToolbarBack } from '#lib/catalog/catalog-back.ts';
+  import { IsMobile } from '#lib/hooks/is-mobile.svelte.ts';
   import { tabMemory } from '#lib/stores/tab-memory.svelte.ts';
 
+  const mobile = new IsMobile();
+  const catalogBack = $derived(
+    catalogToolbarBack(mobile.current, page.url, page.data.user, {
+      label: 'Catalog',
+      href: '/catalog?tab=artists'
+    })
+  );
   const id = $derived(Number(page.params.id));
   const detailPromise = $derived(
     Number.isFinite(id) ? fetchCatalogArtist(id) : Promise.reject(new Error('Invalid artist id'))
   );
 
   let roleFilter = $state<string | null>(null);
+
+  $effect(() => {
+    id;
+    roleFilter = null;
+  });
 
   function rolesOf(detail: CatalogArtistDetailDto): string[] {
     return [
@@ -57,7 +72,7 @@
       <PageToolbarV2
         title="Artist"
         meta="Loading…"
-        back={{ label: 'Catalog', href: '/catalog' }}
+        back={catalogBack}
         grouped
       />
       <div class="mx-auto flex w-full max-w-3xl flex-col gap-4 px-4 pb-10 md:px-7" aria-busy="true">
@@ -70,7 +85,7 @@
       <PageToolbarV2
         title={detail.name}
         meta={`${detail.discographyTotal} release${detail.discographyTotal === 1 ? '' : 's'} · ${detail.ownership.ownedReleases} owned`}
-        back={{ label: 'Catalog', href: '/catalog' }}
+        back={catalogBack}
         grouped
       />
 
@@ -190,7 +205,7 @@
             </div>
           {/if}
           <ul class="flex flex-col">
-            {#each shownOf(detail) as item (item.kind + ':' + (item.releaseId ?? item.masterId ?? item.discogsId))}
+            {#each shownOf(detail) as item (catalogDiscographyListKey(item))}
               <li>
                 <CatalogReleaseCard {item} href={hrefFor(item)} />
               </li>

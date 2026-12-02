@@ -156,7 +156,9 @@ const LOADS: LoadScenario[] = [
 const INTERACTION_BUDGETS: Record<string, { desktop: number; phone: number }> = {
   'Tracks → Albums': { desktop: 300, phone: 800 },
   'Open an album': { desktop: 300, phone: 800 },
-  'Albums → Tracks': { desktop: 300, phone: 800 },
+  'Album → Artists': { desktop: 300, phone: 800 },
+  'Open an artist': { desktop: 300, phone: 800 },
+  'Artist → Tracks': { desktop: 300, phone: 800 },
   'Type in track search (worst keystroke)': { desktop: 100, phone: 200 },
   'Scroll the track list (95th percentile frame)': { desktop: 20, phone: 34 },
   'Press play → sound': { desktop: 400, phone: 800 },
@@ -405,8 +407,19 @@ async function measureInteractions(browser: Browser, profile: Profile, target: T
       return started
     })()`)
     await endProfile('open-album')
-    await navigate('Albums → Tracks', followLink('/tracks', TRACKS_READY))
-    await endProfile('albums-to-tracks')
+    const artistCard = '[data-mh-content] a[href*="artist="]'
+    await navigate('Album → Artists', followLink('/artists', has(artistCard)))
+    await endProfile('album-to-artists')
+    await navigate('Open an artist', `(() => {
+      window.__perf.watch(${jsString(`() => document.querySelector('#artist-albums-heading') && document.querySelector('${ALBUM_CARD}')`)})
+      const started = performance.now()
+      document.querySelector(${jsString(artistCard)}).click()
+      return started
+    })()`)
+    await endProfile('open-artist')
+
+    await navigate('Artist → Tracks', followLink('/tracks', TRACKS_READY))
+    await endProfile('artist-to-tracks')
 
     // Real key events, so the browser's own Event Timing measures input-to-next-frame.
     await page.evaluate(() => { (window as unknown as { __perf: { events: unknown[]; longTasks: unknown[] } }).__perf.events.length = 0 })

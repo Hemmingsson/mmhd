@@ -81,7 +81,7 @@ public sealed record CatalogArtistDetailDto(
 public sealed record CatalogDiscographyItemDto(
     string Kind, int? MasterId, int? ReleaseId, long DiscogsId, string Title, string? ArtistDisplay,
     int? Year, string? Role, string? Format, string? Label, string? CatalogNumber, string? ThumbnailUrl,
-    bool Owned, long? EditionDiscogsId = null);
+    bool Owned, long? EditionDiscogsId = null, string? ListKey = null);
 
 public sealed record CatalogLabelCardDto(
     int Id, long DiscogsId, string Name, string FetchState, string? ThumbnailUrl, int ReleaseCount);
@@ -159,7 +159,13 @@ public sealed record CatalogReleaseDetailDto(
     IReadOnlyList<CatalogImageDto> Images,
     IReadOnlyList<CatalogUrlDto> Urls,
     IReadOnlyList<CatalogExternalIdDto> ExternalIds,
-    CatalogOwnershipDto Ownership);
+    CatalogOwnershipDto Ownership)
+{
+    public IReadOnlyList<CatalogClassification> Classifications { get; init; } = [];
+    public IReadOnlyList<string>? PersonalTags { get; init; }
+}
+
+public sealed record CatalogClassification(string Original, string Source, string Field, string Kind, string? Canonical, int? GenreId);
 
 /// <param name="Artist">Null id when the credited artist has no catalog row yet.</param>
 public sealed record CatalogCreditDto(

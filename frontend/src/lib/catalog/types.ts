@@ -130,6 +130,8 @@ export type CatalogDiscographyItemDto = {
   catalogNumber: string | null;
   thumbnailUrl: string | null;
   owned: boolean;
+  /** Stable keyed-each identity; matches item kind + Discogs id + role. */
+  listKey?: string | null;
 };
 
 export type CatalogLabelCardDto = {

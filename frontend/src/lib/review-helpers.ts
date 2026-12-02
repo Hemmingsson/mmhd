@@ -5,7 +5,8 @@ import type {
   ReviewQueueSong,
   EnrichmentCandidate,
   EnrichmentDetail,
-  ProviderAttempt
+  ProviderAttempt,
+  ReleaseTagSuggestion
 } from '#lib/api-client.ts';
 
 export type ReviewReasonKey =
@@ -63,6 +64,9 @@ export function providerLabel(name: string | null | undefined): string {
 }
 
 export interface ReviewCandidate {
+  metadata?: EnrichmentCandidate;
+  coverLookup?: string;
+  coverUrl?: string | null;
   /** Stable key for keyed-each blocks. */
   key: string;
   source: string;
@@ -72,7 +76,12 @@ export interface ReviewCandidate {
   album: string;
   year: string;
   /** Fields applied to the metadata form when this candidate is picked. */
-  fields: { title: string; artist: string; album: string; year: string };
+  fields: {
+    title: string;
+    artist: string;
+    album: string;
+    year: string;
+  } & Partial<ReleaseTagSuggestion>;
 }
 
 /**
@@ -97,13 +106,19 @@ export function candidatesFromDetail(
       const year = c.year != null ? String(c.year) : '';
       return {
         key: `${a.provider}:${title}:${album}`,
+        metadata: c,
+        coverUrl: c.coverUrl,
+        coverLookup:
+          !c.coverUrl && ['AppleMusic', 'Deezer', 'SpotifyAPI', 'Discogs'].includes(a.provider)
+            ? `/api/mh/songs/${detail.id}/review-cover/${a.provider}`
+            : undefined,
         source: providerLabel(c.matchedBy ?? a.provider),
         score: c.matchConfidence ?? null,
         title,
         artist,
         album,
         year,
-        fields: { title, artist, album, year }
+        fields: { title, artist, album, year, label: c.label, catalogNumber: c.catalogNumber }
       } satisfies ReviewCandidate;
     })
     .sort((a, b) => (b.score ?? 0) - (a.score ?? 0));
@@ -466,11 +481,48 @@ export const EDITABLE_FIELDS = [
   { key: 'artist', label: 'Artist', changeName: 'Artist' },
   { key: 'albumArtist', label: 'Album artist', changeName: 'AlbumArtist' },
   { key: 'album', label: 'Album', changeName: 'Album' },
+  { key: 'label', label: 'Record label', changeName: 'Label' },
+  { key: 'catalogNumber', label: 'Catalog number', changeName: 'CatalogNumber' },
   { key: 'year', label: 'Year', changeName: 'Year' },
   { key: 'trackNumber', label: 'Track #', changeName: 'TrackNumber' }
 ] as const;
 
 export type EditableFieldKey = (typeof EDITABLE_FIELDS)[number]['key'];
+
+export const RELEASE_FIELDS = ['label', 'catalogNumber'] as const;
+export type ReleaseField = (typeof RELEASE_FIELDS)[number];
+
+// An absent release tag leaves the server value alone; an explicit blank clears it.
+export function reviewOverrides(
+  edits: Partial<Record<EditableFieldKey, string>>,
+  current?: EnrichmentCandidate
+): Record<string, string | number> {
+  const overrides: Record<string, string | number> = {};
+  for (const { key } of EDITABLE_FIELDS) {
+    const value = edits[key];
+    if (value === undefined) continue;
+    if (key === 'label' || key === 'catalogNumber') {
+      const trimmed = value.trim();
+      if (trimmed !== (current?.[key] ?? '')) overrides[key] = trimmed;
+    } else if (key === 'year' || key === 'trackNumber') {
+      const n = parseInt(value, 10);
+      if (Number.isFinite(n)) overrides[key] = n;
+    } else if (value !== '') overrides[key] = value;
+  }
+  return overrides;
+}
+
+export function releaseSuggestions(
+  detail: Pick<EnrichmentDetail, 'filenameSuggestion' | 'librarySuggestions'> | null
+) {
+  const items = [];
+  if (detail?.filenameSuggestion) items.push({ ...detail.filenameSuggestion, source: 'Filename' });
+  for (const pair of detail?.librarySuggestions ?? []) {
+    const source = `Library · ${pair.trackCount} ${pair.trackCount === 1 ? 'track' : 'tracks'}`;
+    items.push({ ...pair, source });
+  }
+  return items.filter((item) => item.label || item.catalogNumber);
+}
 
 function candidateValue(c: EnrichmentCandidate | null | undefined, key: string): string {
   if (!c) return '';
@@ -487,6 +539,9 @@ function candidateValue(c: EnrichmentCandidate | null | undefined, key: string):
       return c.year != null ? String(c.year) : '';
     case 'trackNumber':
       return c.trackNumber != null ? String(c.trackNumber) : '';
+    case 'label':
+    case 'catalogNumber':
+      return c[key] ?? '';
     case 'isrc':
       return c.isrc ?? '';
     case 'musicBrainzId':
@@ -526,7 +581,7 @@ export function beforeAfterRows(detail: EnrichmentDetail | null | undefined): Be
     if (change?.source) {
       sourceLabel = providerLabel(change.source);
       sourcePct = change.confidence != null ? Math.round(change.confidence * 100) : null;
-    } else if (detail?.matchedBy) {
+    } else if (detail?.matchedBy && f.key !== 'label' && f.key !== 'catalogNumber') {
       // Fall back to the consensus winner when no per-field change row exists.
       sourceLabel = providerLabel(detail.matchedBy);
       sourcePct = detail.matchConfidence != null ? Math.round(detail.matchConfidence * 100) : null;
@@ -727,6 +782,8 @@ const MATRIX_FIELDS = [
   { key: 'album', label: 'Album' },
   { key: 'year', label: 'Year' },
   { key: 'trackNumber', label: 'Track #' },
+  { key: 'label', label: 'Record label' },
+  { key: 'catalogNumber', label: 'Catalog number' },
   { key: 'isrc', label: 'ISRC' },
   { key: 'musicBrainzId', label: 'MBID' },
   { key: 'spotifyId', label: 'Spotify ID' }
@@ -772,4 +829,70 @@ export function buildOriginMatrix(detail: EnrichmentDetail | null | undefined): 
   });
 
   return { columns, rows };
+}
+
+const additionalTags = [
+  ['genre', 'Genres'],
+  ['tags', 'Tags'],
+  ['artists', 'Artist credits'],
+  ['artistSort', 'Artist sort'],
+  ['albumArtistSort', 'Album artist sort'],
+  ['composer', 'Composer'],
+  ['copyright', 'Copyright'],
+  ['releaseDate', 'Release date'],
+  ['originalReleaseDate', 'Original release date'],
+  ['releaseTypePrimary', 'Release type'],
+  ['releaseTypes', 'Release types'],
+  ['isCompilation', 'Compilation'],
+  ['discNumber', 'Disc number'],
+  ['totalDiscs', 'Total discs'],
+  ['totalTracks', 'Total tracks'],
+  ['upc', 'Barcode / UPC'],
+  ['isrc', 'ISRC'],
+  ['musicBrainzId', 'MusicBrainz recording ID'],
+  ['musicBrainzReleaseId', 'MusicBrainz release ID'],
+  ['musicBrainzReleaseGroupId', 'MusicBrainz release group ID'],
+  ['artistMusicBrainzIds', 'MusicBrainz artist IDs'],
+  ['albumArtistMusicBrainzId', 'MusicBrainz album artist ID'],
+  ['spotifyId', 'Spotify track ID'],
+  ['acoustIdTrackId', 'AcoustID track ID'],
+  ['discogsReleaseId', 'Discogs release ID'],
+  ['discogsMasterId', 'Discogs master ID'],
+  ['discogsArtistId', 'Discogs artist ID']
+] as const;
+
+export function extraReviewFields(
+  detail: EnrichmentDetail | null,
+  picked: string | undefined,
+  candidates: ReviewCandidate[]
+) {
+  if (!detail) return [];
+  const candidate = candidates.find((c) => c.key === picked);
+  function format(value: unknown): string {
+    if (Array.isArray(value)) return value.join(' · ');
+    if (typeof value === 'boolean') return value ? 'Yes' : 'No';
+    return value == null ? '' : String(value);
+  }
+  return additionalTags.flatMap(([key, label]) => {
+    const embedded = format(detail.source?.[key]);
+    const current = format(detail.current[key]);
+    const final = picked === 'embedded' && key !== 'tags' ? embedded : current;
+    const suggestion = format(candidate?.metadata?.[key]);
+    if (!embedded && !current && !suggestion && key !== 'genre') return [];
+    const change = detail.changeLog.find(
+      (c) => c.applied && c.field.toLowerCase() === key.toLowerCase()
+    );
+    const source =
+      final && picked === 'embedded' && key !== 'tags' ? 'Embedded tags' : change?.source;
+    return [
+      {
+        key,
+        label,
+        embedded,
+        final,
+        source,
+        suggestion: suggestion && suggestion !== final ? candidate?.source + ' · ' + suggestion : ''
+      }
+    ];
+  });
 }

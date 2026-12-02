@@ -336,6 +336,9 @@ paket-files/
 __pycache__/
 *.pyc
 
+# Local installation scripts: machine paths and a second Discogs matcher. Not the app.
+tools/mmhd/
+
 # Cake - Uncomment if you are using it
 # tools/**
 # !tools/packages.config

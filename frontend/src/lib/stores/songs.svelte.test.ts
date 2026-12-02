@@ -1,3 +1,5 @@
+import { render } from 'svelte/server';
+import ArtistsGrid from '#lib/components/v2/LibraryArtistsGridV2.svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 /**
@@ -545,49 +547,48 @@ describe('revalidating against the server', () => {
     expect(store.songs.map((s) => s.id)).toEqual([9]);
   });
 
-  it('asks again when a sign-out emptied the store while "unchanged" was on its way', async () => {
+  it('ignores a pre-sign-out response and loads the new session outright', async () => {
     const { store } = await loadedStore();
     let answer: (v: unknown) => void = () => {};
     fetchSongsIfChanged.mockReturnValueOnce(new Promise((r) => (answer = r)));
     fetchAlbumsIfChanged.mockResolvedValueOnce(unchanged('a1'));
     const refresh = store.loadSongs({ silent: true });
-
     store.reset();
-    const sentAgain = [song(7)];
-    fetchSongsIfChanged.mockResolvedValueOnce(rows(sentAgain, 's2'));
-    fetchAlbumsIfChanged.mockResolvedValueOnce(rows([{ key: 'z' }], 'a2'));
-    answer(unchanged('s1'));
-    await refresh;
-
-    // Not "loaded, with nothing in it": the lists themselves were asked for, and these are they.
-    expect(fetchSongsIfChanged).toHaveBeenLastCalledWith(null);
-    expect(fetchAlbumsIfChanged).toHaveBeenLastCalledWith({}, null);
-    expect(store.songs).toBe(sentAgain);
-    expect(store.albums).toEqual([{ key: 'z' }]);
-  });
-
-  it('stays unloaded when that second request fails, so the next page visit loads again', async () => {
-    const { store } = await loadedStore();
-    let answer: (v: unknown) => void = () => {};
-    fetchSongsIfChanged.mockReturnValueOnce(new Promise((r) => (answer = r)));
-    fetchAlbumsIfChanged.mockResolvedValueOnce(unchanged('a1'));
-    const refresh = store.loadSongs({ silent: true });
-
-    store.reset();
-    fetchSongsIfChanged.mockRejectedValueOnce(new Error('signed out'));
-    fetchAlbumsIfChanged.mockRejectedValueOnce(new Error('signed out'));
-    answer(unchanged('s1'));
+    answer(rows([song(99)], 'old-session'));
     await refresh;
     expect(store.songs).toEqual([]);
-    expect(store.error).toBe('signed out');
+    expect(store.albums).toEqual([]);
+    fetchSongs.mockResolvedValue([song(7)]);
+    fetchAlbums.mockResolvedValue([{ key: 'z' }]);
+    store.revalidate();
+    expect(store.isLoading).toBe(true);
+    await flush();
+    expect(fetchSongsIfChanged).toHaveBeenLastCalledWith(null);
+    expect(fetchAlbumsIfChanged).toHaveBeenLastCalledWith({}, null);
+    expect(store.songs.map((s) => s.id)).toEqual([7]);
+  });
 
-    // A first load, spinner and all — the store does not believe it holds a library.
+  it('ignores a failure from before reset, without hiding the next session failure or Retry', async () => {
+    const { store } = await loadedStore();
+    let reject: (v: unknown) => void = () => {};
+    fetchSongsIfChanged.mockReturnValueOnce(new Promise((_, r) => (reject = r)));
+    fetchAlbumsIfChanged.mockResolvedValueOnce(unchanged('a1'));
+    const refresh = store.loadSongs({ silent: true });
+    store.reset();
+    reject(new Error('old-session error'));
+    await refresh;
+    expect(store.error).toBeNull();
+    fetchSongsIfChanged.mockRejectedValueOnce(new Error('offline'));
+    fetchAlbumsIfChanged.mockResolvedValueOnce(rows([], 'a2'));
+    await store.loadSongs();
+    expect(store.error).toBe('offline');
     fetchSongs.mockResolvedValue([song(3)]);
     fetchAlbums.mockResolvedValue([]);
     store.revalidate();
     expect(store.isLoading).toBe(true);
     await flush();
     expect(store.songs.map((s) => s.id)).toEqual([3]);
+    expect(store.error).toBeNull();
   });
 
   it('drops the songs validator when a play is counted here, so a refresh still overwrites it', async () => {
@@ -636,28 +637,20 @@ describe('revalidating against the server', () => {
     expect(store.songs).toBe(sentAgain);
   });
 
-  it('asks again when another load replaced the rows while "unchanged" was on its way', async () => {
+  it('does not let an older load overwrite a newer load or its loading state', async () => {
     const { store } = await loadedStore();
     let answer: (v: unknown) => void = () => {};
     fetchSongsIfChanged.mockReturnValueOnce(new Promise((r) => (answer = r)));
     fetchAlbumsIfChanged.mockResolvedValueOnce(unchanged('a1'));
     const early = store.loadSongs({ silent: true });
-
-    // A second load, started later, finds the library changed and lands first.
     const newer = [song(1), song(2), song(3)];
     fetchSongsIfChanged.mockResolvedValueOnce(rows(newer, 's2'));
     fetchAlbumsIfChanged.mockResolvedValueOnce(unchanged('a1'));
     await store.loadSongs({ silent: true });
-    expect(store.songs).toBe(newer);
-
-    // The early one's "unchanged" was about the rows that load just replaced.
-    const newest = [song(1), song(2), song(3), song(4)];
-    fetchSongsIfChanged.mockResolvedValueOnce(rows(newest, 's3'));
-    fetchAlbumsIfChanged.mockResolvedValueOnce(rows([{ key: 'a' }], 'a3'));
-    answer(unchanged('s1'));
+    answer(rows([song(99)], 'old'));
     await early;
-    expect(fetchSongsIfChanged).toHaveBeenLastCalledWith(null);
-    expect(store.songs).toBe(newest);
+    expect(store.songs).toBe(newer);
+    expect(store.isLoading).toBe(false);
   });
 
   it('drops the cards validator when a like re-fetches the cards on their own', async () => {
@@ -708,5 +701,42 @@ describe('revalidating against the server', () => {
     store.ensureDetailAlbums();
     expect(fetchAlbumsIfChanged).toHaveBeenLastCalledWith({ builtOnly: false, merge: false }, null);
     await flush();
+  });
+});
+
+describe('progressive library navigation', () => {
+  it('makes Artists usable when songs arrive without waiting for the album request', async () => {
+    let finishAlbums!: (value: unknown[]) => void;
+    fetchAlbums.mockReturnValue(
+      new Promise((resolve) => {
+        finishAlbums = resolve;
+      })
+    );
+    fetchSongs.mockResolvedValue([
+      {
+        id: 1,
+        fileName: 'track.mp3',
+        artist: 'Abel',
+        albumArtist: 'Abel',
+        album: 'One',
+        isBuilt: true
+      }
+    ]);
+    const store = await freshStore();
+    const loading = store.loadSongs();
+    await flush();
+    expect(store.leadArtistGroups[0]?.label).toBe('Abel');
+    const { body } = render(ArtistsGrid, {
+      props: {
+        groups: store.leadArtistGroups,
+        isLoading: store.isLoading,
+        hrefFor: (group: { key: string }) => `/library?artist=${group.key}`
+      }
+    });
+    expect(body).toContain('/library?artist=Abel');
+    expect(body).toContain('Abel');
+    expect(store.isLoading).toBe(true);
+    finishAlbums([]);
+    await loading;
   });
 });

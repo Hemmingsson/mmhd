@@ -1,4 +1,5 @@
 <script lang="ts">
+  import CatalogArtistNameLink from '#lib/catalog/components/CatalogArtistNameLink.svelte';
   import { normalizeDiscogsGenres } from '#lib/library/discogs-genres.ts';
   import { trackTags } from '#lib/library/track-tags.ts';
   import { labelHref, recordLabels } from '#lib/library/labels.ts';
@@ -547,7 +548,6 @@
       label: 'Styles',
       value: normalizeDiscogsGenres(song.genre ?? album.genre).join('; ') || '—'
     },
-    ...present('Composer', songDetail?.composer)
   ]);
   const releaseRows = $derived<Row[]>([
     ...recordLabels(song.label ?? album.label).map((value) => ({
@@ -662,6 +662,14 @@
     {#if section === 'details'}
       <GroupedList.Section header="Song">
         {@render rows(songRows)}
+        {#if songDetail?.composer?.trim()}
+          <GroupedList.Row label="Composer">
+            <CatalogArtistNameLink
+              name={songDetail.composer.trim()}
+              class="text-subheadline md:text-xs"
+            />
+          </GroupedList.Row>
+        {/if}
         {#if tags.length}
           <GroupedList.Row label="Tags">
             <span class="text-subheadline text-muted-foreground break-words md:text-xs">

@@ -30,27 +30,34 @@ internal static class ProviderTags
         // provider supplied that spelling; only preserve still-original legacy vocabulary here.
         terms.AddRange(LegacyTerms(genre));
         var canonical = new List<string?> { genre };
-        foreach (var attempt in attempts.Where(a => a.Status == ProviderAttemptStatus.Matched && a.MatchedDataJson is not null))
+        foreach (var attempt in attempts)
         {
-            try
-            {
-                var result = JsonSerializer.Deserialize<EnrichmentProviderResult>(attempt.MatchedDataJson!);
-                if (result is null) continue;
-                bool SameId(string? left, string? right) => !string.IsNullOrWhiteSpace(left)
-                    && !string.IsNullOrWhiteSpace(right) && string.Equals(left, right, StringComparison.OrdinalIgnoreCase);
-                var sameNames = !string.IsNullOrWhiteSpace(artist) && !string.IsNullOrWhiteSpace(title)
-                    && TitleNormalizer.NormalizeForSearch(artist) == TitleNormalizer.NormalizeForSearch(result.Artist)
-                    && TitleNormalizer.NormalizeForSearch(title) == TitleNormalizer.NormalizeForSearch(result.Title);
-                if (!sameNames && !SameId(ProviderIdentity.NormalizeIsrc(isrc), ProviderIdentity.NormalizeIsrc(result.Isrc))
-                    && !SameId(musicBrainzId, result.MusicBrainzId) && !SameId(spotifyId, result.SpotifyId)) continue;
-                if (attempt.Provider != EnrichmentProvider.Discogs)
-                    terms.AddRange(FromResult(result.Genre, result.Tags, result.MatchedBy));
-                canonical.Add(result.Genre);
-            }
-            catch (JsonException) { /* Keep recoverable evidence when another legacy payload is corrupt. */ }
+            var result = MatchedRecording(attempt, artist, title, isrc, musicBrainzId, spotifyId);
+            if (result is null) continue;
+            if (attempt.Provider != EnrichmentProvider.Discogs)
+                terms.AddRange(FromResult(result.Genre, result.Tags, result.MatchedBy));
+            canonical.Add(result.Genre);
         }
         var recovered = Combine(terms);
         return (recovered, DiscogsGenres.Normalize(MultiValue.Join(canonical.Concat(recovered))));
+    }
+
+    public static EnrichmentProviderResult? MatchedRecording(SongProviderAttempt attempt,
+        string? artist, string? title, string? isrc, string? musicBrainzId, string? spotifyId)
+    {
+        if (attempt.Status != ProviderAttemptStatus.Matched || attempt.MatchedDataJson is null) return null;
+        EnrichmentProviderResult? result;
+        try { result = JsonSerializer.Deserialize<EnrichmentProviderResult>(attempt.MatchedDataJson); }
+        catch (JsonException) { return null; }
+        if (result is null) return null;
+
+        static bool SameId(string? left, string? right) => !string.IsNullOrWhiteSpace(left)
+            && string.Equals(left, right, StringComparison.OrdinalIgnoreCase);
+        var sameNames = !string.IsNullOrWhiteSpace(artist) && !string.IsNullOrWhiteSpace(title)
+            && TitleNormalizer.NormalizeForSearch(artist) == TitleNormalizer.NormalizeForSearch(result.Artist)
+            && TitleNormalizer.NormalizeForSearch(title) == TitleNormalizer.NormalizeForSearch(result.Title);
+        return sameNames || SameId(ProviderIdentity.NormalizeIsrc(isrc), ProviderIdentity.NormalizeIsrc(result.Isrc))
+            || SameId(musicBrainzId, result.MusicBrainzId) || SameId(spotifyId, result.SpotifyId) ? result : null;
     }
 
     public static EnrichmentProviderResult WithEvidence(

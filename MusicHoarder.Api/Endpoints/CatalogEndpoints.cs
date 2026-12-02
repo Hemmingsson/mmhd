@@ -50,10 +50,12 @@ public static class CatalogEndpoints
         return app;
     }
 
-    private static async Task RefreshDetailAsync(Func<CancellationToken, Task> refresh, CancellationToken ct)
+    private static readonly TimeSpan DetailTimeout = TimeSpan.FromSeconds(90);
+
+    private static async Task RefreshDetailAsync(Func<CancellationToken, Task> refresh, CancellationToken ct, TimeSpan? timeout = null)
     {
         using var budget = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        budget.CancelAfter(TimeSpan.FromSeconds(90));
+        budget.CancelAfter(timeout ?? DetailTimeout);
         try
         {
             await refresh(budget.Token);
@@ -120,9 +122,11 @@ public static class CatalogEndpoints
         {
             var master = e.Type == "master";
             var edition = master ? e.MainRelease : e.Id;
-            return new CatalogDiscographyItemDto(master ? "master" : "release", master ? masters.GetValueOrDefault(e.Id) : null,
+            var kind = master ? "master" : "release";
+            return new CatalogDiscographyItemDto(kind, master ? masters.GetValueOrDefault(e.Id) : null,
                 local.GetValueOrDefault(edition ?? 0), e.Id, e.Title ?? "Untitled", e.Artist, e.Year, e.Role, e.Format,
-                e.Label, null, e.Thumb, (edition.HasValue && editionsOwned.Contains(edition)) || (master && mastersOwned.Contains(e.Id)), edition);
+                e.Label, null, e.Thumb, (edition.HasValue && editionsOwned.Contains(edition)) || (master && mastersOwned.Contains(e.Id)), edition,
+                ListKey: CatalogDiscographyListKeys.Format(kind, e.Id, e.Role));
         }).ToArray();
         return Results.Ok(new DiscogsPage<CatalogDiscographyItemDto>(result.Pagination, items));
     }
@@ -147,7 +151,8 @@ public static class CatalogEndpoints
                 && ids.Contains(s.DiscogsReleaseId.Value)).Select(s => s.DiscogsReleaseId!.Value).Distinct().ToListAsync(ct)).ToHashSet();
         var items = result.Items.Select(e => new CatalogDiscographyItemDto("release", null,
             local.GetValueOrDefault(e.Id), e.Id, e.Title ?? "Untitled", e.Artist, e.Year, null,
-            e.Format, null, e.Catno, e.Thumb, owned.Contains(e.Id)));
+            e.Format, null, e.Catno, e.Thumb, owned.Contains(e.Id),
+            ListKey: CatalogDiscographyListKeys.Format("release", e.Id, null)));
         return Results.Ok(new DiscogsPage<CatalogDiscographyItemDto>(result.Pagination, items.ToArray()));
     }
 
@@ -226,11 +231,14 @@ public static class CatalogEndpoints
         [AsParameters] CatalogReleaseQuery query, ICatalogQueryService catalog, CancellationToken ct) =>
         Results.Ok(await catalog.ListReleasesAsync(query, ct));
 
-    internal static async Task<IResult> GetRelease(int id, ICatalogQueryService catalog, ICatalogFetcher fetcher, CancellationToken ct)
+    internal static Task<IResult> GetRelease(int id, ICatalogQueryService catalog, ICatalogFetcher fetcher, CancellationToken ct) =>
+        GetReleaseWithBudget(id, catalog, fetcher, ct, DetailTimeout);
+
+    internal static async Task<IResult> GetReleaseWithBudget(int id, ICatalogQueryService catalog, ICatalogFetcher fetcher, CancellationToken ct, TimeSpan timeout)
     {
         var dto = await catalog.GetReleaseAsync(id, ct);
         if (dto is null) return Results.NotFound();
-        await RefreshDetailAsync(token => fetcher.EnsureReleaseAsync(dto.DiscogsId, ct: token), ct);
+        await RefreshDetailAsync(token => fetcher.RefreshReleaseDetailAsync(dto.DiscogsId, token, ct), ct, timeout);
         return Results.Ok(await catalog.GetReleaseAsync(id, ct));
     }
 

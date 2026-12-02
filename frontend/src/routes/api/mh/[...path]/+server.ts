@@ -49,7 +49,10 @@ async function proxy(
       body: shouldForwardBody ? await request.arrayBuffer() : undefined,
       cache: 'no-store',
       redirect: 'follow',
-      signal: controller.signal
+      signal:
+        method === 'GET' && pathSegments.startsWith('api/catalog/')
+          ? AbortSignal.any([request.signal, controller.signal])
+          : controller.signal
     });
   } catch {
     return new Response(null, { status: 504 });

@@ -375,3 +375,10 @@ export function queueDiscogsReleases(ids: number[]): Promise<AcquireReleasesResu
     body: JSON.stringify(ids)
   });
 }
+
+export function addEditionTag(id: number, term: string): Promise<void> {
+  return requestJson(`${BASE}/releases/${id}/personal-tags`, {
+    method: 'PUT',
+    body: JSON.stringify(term)
+  });
+}

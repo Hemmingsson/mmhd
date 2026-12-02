@@ -15,8 +15,17 @@
   import { Skeleton } from '#lib/components/ui/skeleton/index.ts';
   import FilterChip from '#lib/components/v2/FilterChip.svelte';
   import PageToolbarV2 from '#lib/components/v2/PageToolbarV2.svelte';
+  import { catalogToolbarBack } from '#lib/catalog/catalog-back.ts';
+  import { IsMobile } from '#lib/hooks/is-mobile.svelte.ts';
   import { tabMemory } from '#lib/stores/tab-memory.svelte.ts';
 
+  const mobile = new IsMobile();
+  const catalogBack = $derived(
+    catalogToolbarBack(mobile.current, page.url, page.data.user, {
+      label: 'Catalog',
+      href: '/catalog?tab=masters'
+    })
+  );
   const id = $derived(Number(page.params.id));
   const detailPromise = $derived(
     Number.isFinite(id) ? fetchCatalogMaster(id) : Promise.reject(new Error('Invalid master id'))
@@ -64,7 +73,7 @@
       <PageToolbarV2
         title="Master"
         meta="Loading…"
-        back={{ label: 'Catalog', href: '/catalog?tab=masters' }}
+        back={catalogBack}
         grouped
       />
       <div class="mx-auto flex w-full max-w-3xl flex-col gap-4 px-4 pb-10 md:px-7" aria-busy="true">
@@ -85,7 +94,7 @@
         ]
           .filter((x) => x && x !== '—')
           .join(' · ')}
-        back={{ label: 'Catalog', href: '/catalog?tab=masters' }}
+        back={catalogBack}
         grouped
       />
       <div class="mx-auto flex w-full max-w-3xl flex-col gap-8 px-4 pb-10 md:px-7">
@@ -179,7 +188,7 @@
     {:catch err}
       <PageToolbarV2
         title="Master"
-        back={{ label: 'Catalog', href: '/catalog?tab=masters' }}
+        back={catalogBack}
         grouped
       />
       <div class="mx-auto flex w-full max-w-3xl flex-col gap-3 px-4 py-10 md:px-7" role="alert">

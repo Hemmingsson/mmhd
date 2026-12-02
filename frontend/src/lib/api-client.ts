@@ -3534,6 +3534,9 @@ export async function reportSongPlayed(
 // ── Track review API ──────────────────────────────────────────────────────────
 
 export interface ManualReviewRequest {
+  useEmbedded?: boolean;
+  label?: string;
+  catalogNumber?: string;
   decision: 'approve' | 'reject';
   rejectReason?: string;
   artist?: string;
@@ -5107,6 +5110,31 @@ export async function revertDedupAction(source: string, batchTicks: number): Pro
 // ── Enrichment detail (candidate matches) ──────────────────────────────────────
 
 export interface EnrichmentCandidate {
+  genre?: string | null;
+  tags?: string[] | null;
+  artists?: string | null;
+  artistSort?: string | null;
+  albumArtistSort?: string | null;
+  composer?: string | null;
+  copyright?: string | null;
+  releaseDate?: string | null;
+  originalReleaseDate?: string | null;
+  releaseTypePrimary?: string | null;
+  releaseTypes?: string | null;
+  isCompilation?: boolean | null;
+  discNumber?: number | null;
+  totalDiscs?: number | null;
+  totalTracks?: number | null;
+  upc?: string | null;
+  musicBrainzReleaseGroupId?: string | null;
+  artistMusicBrainzIds?: string | null;
+  albumArtistMusicBrainzId?: string | null;
+  discogsReleaseId?: number | null;
+  discogsMasterId?: number | null;
+  discogsArtistId?: number | null;
+  label?: string | null;
+  catalogNumber?: string | null;
+  coverUrl?: string | null;
   title?: string | null;
   artist?: string | null;
   albumArtist?: string | null;
@@ -5158,7 +5186,14 @@ export interface ChangeLogEntry {
   proposed: boolean;
 }
 
+export interface ReleaseTagSuggestion {
+  label: string | null;
+  catalogNumber: string | null;
+}
+
 export interface EnrichmentDetail {
+  filenameSuggestion?: ReleaseTagSuggestion | null;
+  librarySuggestions?: (ReleaseTagSuggestion & { trackCount: number })[];
   id: number;
   /** The track's full Chromaprint fingerprint, when it has one. */
   fingerprint?: string | null;
@@ -5976,5 +6011,78 @@ export async function fetchListeningStats(
 ): Promise<ListeningStats> {
   return requestJson<ListeningStats>(
     `/api/listening/stats?range=${range}&utcOffsetMinutes=${utcOffsetMinutes}`
+  );
+}
+
+export interface AlbumReviewChoice {
+  source: 'apple' | 'discogs';
+  id: number;
+  title: string;
+  artist: string | null;
+  edition: string | null;
+}
+
+export interface AlbumReviewPreview {
+  release: {
+    album: string;
+    artist: string;
+    year: number | null;
+    label: string | null;
+    catalogNumber: string | null;
+    tracks: {
+      title: string;
+      artist: string | null;
+      disc: number | null;
+      number: number | null;
+      position: string | null;
+    }[];
+  };
+  files: {
+    id: number;
+    fileName: string;
+    label: string | null;
+    catalogNumber: string | null;
+    trackIndex: number | null;
+  }[];
+  version: string;
+}
+
+export function searchReviewReleases(
+  q: string,
+  source: AlbumReviewChoice['source'],
+  byTrack = false
+) {
+  return requestJson<AlbumReviewChoice[]>(
+    '/api/review/albums/search?' +
+      new URLSearchParams({ q, source, byTrack: String(byTrack) }).toString()
+  );
+}
+
+export function previewReviewRelease(choice: AlbumReviewChoice, songIds: number[]) {
+  return requestJson<AlbumReviewPreview>(
+    `/api/review/albums/${choice.source}/${choice.id}/preview`,
+    {
+      method: 'POST',
+      body: JSON.stringify({ songIds })
+    }
+  );
+}
+
+export function approveReviewRelease(
+  choice: AlbumReviewChoice,
+  body: {
+    songIds: number[];
+    version: string;
+    approveIds: number[];
+    label?: string;
+    catalogNumber?: string;
+  }
+) {
+  return requestJson<{ approved: number[] }>(
+    `/api/review/albums/${choice.source}/${choice.id}/approve`,
+    {
+      method: 'POST',
+      body: JSON.stringify(body)
+    }
   );
 }

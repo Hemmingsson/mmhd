@@ -45,6 +45,9 @@ public interface ICatalogFetcher
 
     /// <summary>Also ensures the release's master (without versions) when it names one.</summary>
     Task<CatalogRelease?> EnsureReleaseAsync(long discogsId, bool force = false, CancellationToken ct = default);
+
+    Task<CatalogRelease?> RefreshReleaseDetailAsync(long discogsId, CancellationToken budget, CancellationToken caller) =>
+        EnsureReleaseAsync(discogsId, ct: budget);
 }
 
 /// <summary>Downloads pending image variants (Discogs:DownloadImages) into Discogs:ImageDirectory.</summary>

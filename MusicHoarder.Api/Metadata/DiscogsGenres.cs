@@ -40,6 +40,34 @@ internal static partial class DiscogsGenres
         return dictionary;
     }
 
+    // Public identities. Keep assignments stable across vocabulary revisions.
+    internal static readonly IReadOnlyDictionary<string, int> GenreIds = new Dictionary<string, int>()
+    {
+        ["Blues"] = 1,
+        ["Brass & Military"] = 2,
+        ["Children's"] = 3,
+        ["Classical"] = 4,
+        ["Electronic"] = 5,
+        ["Folk, World, & Country"] = 6,
+        ["Funk / Soul"] = 7,
+        ["Hip Hop"] = 8,
+        ["Jazz"] = 9,
+        ["Latin"] = 10,
+        ["Non-Music"] = 11,
+        ["Pop"] = 12,
+        ["Reggae"] = 13,
+        ["Rock"] = 14,
+        ["Stage & Screen"] = 15,
+    };
+
+    public static Catalog.CatalogClassification Classify(string original, string source, string field)
+    {
+        Vocabulary.TryGetValue(Key(original), out var canonical);
+        int? genreId = canonical != null && GenreIds.TryGetValue(canonical, out var id) ? id : null;
+        var kind = canonical == null ? "unknown" : genreId.HasValue ? "genre" : "style";
+        return new(original, source, field, kind, canonical, genreId);
+    }
+
     public static string? Normalize(string? raw) => MultiValue.Join(Tags(raw));
 
     public static string[] Tags(string? raw)

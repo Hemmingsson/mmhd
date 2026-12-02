@@ -1,3 +1,4 @@
+using MusicHoarder.Api.Catalog.Selection;
 using System.Globalization;
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -16,7 +17,8 @@ internal sealed record LibraryProfile(
     ProfileLink? Parent, IReadOnlyList<ProfileLink> Aliases, IReadOnlyList<ProfileLink> Groups,
     IReadOnlyList<string> Variations, IReadOnlyList<string> Links, string? DiscogsUrl, long? DiscogsId = null,
     int? CatalogId = null, IReadOnlyList<CatalogImageDto>? Images = null,
-    IReadOnlyList<ProfileLink>? Members = null, IReadOnlyList<ProfileLink>? Sublabels = null);
+    IReadOnlyList<ProfileLink>? Members = null, IReadOnlyList<ProfileLink>? Sublabels = null,
+    IReadOnlyDictionary<string, ProfileEvidence>? Selection = null);
 
 internal static partial class LibraryProfiles
 {
@@ -62,17 +64,38 @@ internal static partial class LibraryProfiles
         (refs ?? []).Where(a => a.Id > 0 && !string.IsNullOrWhiteSpace(a.Name)).DistinctBy(a => a.Id)
             .Select(a => new ProfileLink(a.Name!, $"https://www.discogs.com/artist/{a.Id}")).ToArray();
 
-    private static async Task<LibraryProfile> WithCatalogImagesAsync(LibraryProfile profile, CatalogEntityKind kind,
+    private static async Task<LibraryProfile> WithCatalogImagesAsync(LibraryProfile profile, CatalogEntityKind kind, string version,
         MusicHoarderDbContext db, CancellationToken ct)
     {
-        var id = kind == CatalogEntityKind.Artist
-            ? await db.CatalogArtists.Where(a => a.DiscogsId == profile.DiscogsId).Select(a => (int?)a.Id).SingleOrDefaultAsync(ct)
-            : await db.CatalogLabels.Where(l => l.DiscogsId == profile.DiscogsId).Select(l => (int?)l.Id).SingleOrDefaultAsync(ct);
-        if (!id.HasValue) return profile;
+        var row = kind == CatalogEntityKind.Artist
+            ? await db.CatalogArtists.Where(a => a.DiscogsId == profile.DiscogsId)
+                .Select(a => new { a.Id, a.FetchedAtUtc, a.RefreshAfterUtc, a.FetchState }).SingleOrDefaultAsync(ct)
+            : await db.CatalogLabels.Where(l => l.DiscogsId == profile.DiscogsId)
+                .Select(l => new { l.Id, l.FetchedAtUtc, l.RefreshAfterUtc, l.FetchState }).SingleOrDefaultAsync(ct);
+        if (row == null) return profile;
         var images = await db.CatalogImages.AsNoTracking()
-            .Where(i => i.EntityKind == kind && i.EntityId == id && i.Status != CatalogImageStatus.Retired)
+            .Where(i => i.EntityKind == kind && i.EntityId == row.Id && i.Status != CatalogImageStatus.Retired)
             .OrderBy(i => i.Sequence).ToListAsync(ct);
-        return profile with { CatalogId = id, Images = images.Select(CatalogDtoMapper.MapImage).ToArray() };
+        var fields = profile.Selection?.ToDictionary() ?? new Dictionary<string, ProfileEvidence>();
+        var evidence = new ProfileEvidence("discogs", version, "only-source", row.FetchedAtUtc,
+            row.FetchState != CatalogFetchState.Fetched || row.RefreshAfterUtc == null || row.RefreshAfterUtc <= DateTime.UtcNow, VersionKind: "raw-payload-sha256");
+        void Record(string field, bool present)
+        {
+            if (present) fields.TryAdd(field, evidence);
+        }
+        Record("profile", !string.IsNullOrWhiteSpace(profile.Profile));
+        Record("country", !string.IsNullOrWhiteSpace(profile.Country));
+        Record("image", profile.Image != null);
+        Record("images", images.Count > 0);
+        Record("realName", !string.IsNullOrWhiteSpace(profile.RealName));
+        Record("aliases", profile.Aliases.Count > 0);
+        Record("groups", profile.Groups.Count > 0);
+        Record("members", profile.Members?.Count > 0);
+        Record("parent", profile.Parent != null);
+        Record("sublabels", profile.Sublabels?.Count > 0);
+        Record("variations", profile.Variations.Count > 0);
+        Record("links", profile.Links.Count > 0);
+        return profile with { CatalogId = row.Id, Images = images.Select(CatalogDtoMapper.MapImage).ToArray(), Selection = fields };
     }
 
     internal static long? UniqueExactId(DiscogsPage<DiscogsSearchResult> page, string kind, string name)
@@ -87,7 +110,8 @@ internal static partial class LibraryProfiles
 
     internal static async Task<IResult> GetResolvedAsync(string kind, string name, MusicHoarderDbContext db,
         ICatalogQueryService catalog, ICatalogIngestor ingestor, IDiscogsClient discogs, IMusicBrainzWebService musicBrainz,
-        IMemoryCache cache, ICatalogIdentityService identities, Auth.ICurrentUserAccessor user, CancellationToken ct)
+        IMemoryCache cache, ICatalogIdentityService identities, Auth.ICurrentUserAccessor user, CancellationToken ct,
+        [Microsoft.AspNetCore.Mvc.FromServices] IConfiguration? configuration = null)
     {
         if (kind == "artist" && !string.IsNullOrWhiteSpace(name) && name.Length <= 512
             && await catalog.FindArtistForLibraryNameAsync(name, ct) == null)
@@ -101,7 +125,9 @@ internal static partial class LibraryProfiles
                 // A Discogs outage must not hide an already confirmed fallback profile.
             }
         }
-        return await GetAsync(kind, name, db, catalog, ingestor, discogs, musicBrainz, cache, ct);
+        var result = await GetAsync(kind, name, db, catalog, ingestor, discogs, musicBrainz, cache, ct,
+            configuration?.GetSection("Catalog:ProfileSelection"));
+        return await ProfileLocks.ApplyAsync(result, kind, user.UserId, db, ct);
     }
 
     internal static async Task<IResult> GetDiscogsAsync(string kind, string name, MusicHoarderDbContext db,
@@ -114,23 +140,49 @@ internal static partial class LibraryProfiles
         var fallback = new LibraryProfile(name, Field(stored, "description"), Field(stored, "country"),
             null, null, null, [], [], [], [], Web(Field(stored, "discogsUrl")));
         long? id = long.TryParse(Field(stored, "discogsId"), out var labelId) ? labelId : null;
-        fallback = fallback with { DiscogsId = id };
-        if (kind == "label" && id == null)
+        var storedFields = new Dictionary<string, ProfileEvidence>();
+        void Stored(string field, string? value, string source, CatalogResource? row = null)
+        {
+            if (string.IsNullOrWhiteSpace(value)) return;
+            storedFields[field] = new(source, ProfileSelection.Version(value), "stored-value", row?.FetchedAtUtc,
+                row == null ? null : row.FetchState != CatalogFetchState.Fetched || row.RefreshAfterUtc == null ||
+                    row.RefreshAfterUtc <= DateTime.UtcNow);
+        }
+        Stored("profile", fallback.Profile, "legacy-label");
+        Stored("country", fallback.Country, "legacy-label");
+        fallback = fallback with { DiscogsId = id, Selection = storedFields };
+        if (kind == "label")
         {
             var nameKey = CatalogKeys.NameKey(name);
-            var local = await db.CatalogLabels.AsNoTracking().Where(l => l.NameKey == nameKey).Take(2).ToListAsync(ct);
-            if (local.Count == 1 && string.Equals(local[0].Name, name, StringComparison.OrdinalIgnoreCase))
+            var labels = db.CatalogLabels.AsNoTracking();
+            var local = id.HasValue
+                ? await labels.SingleOrDefaultAsync(l => l.DiscogsId == id, ct)
+                : await UniqueLabelAsync();
+            async Task<CatalogLabel?> UniqueLabelAsync()
             {
-                id = local[0].DiscogsId;
-                fallback = fallback with { DiscogsId = id, Profile = local[0].Profile ?? fallback.Profile,
+                var matches = await labels.Where(l => l.NameKey == nameKey).Take(2).ToListAsync(ct);
+                return matches.Count == 1 && string.Equals(matches[0].Name, name, StringComparison.OrdinalIgnoreCase)
+                    ? matches[0] : null;
+            }
+            if (local != null)
+            {
+                id = local.DiscogsId;
+                Stored("profile", local.Profile, "discogs", local);
+                fallback = fallback with { DiscogsId = id, CatalogId = local.Id, Profile = local.Profile ?? fallback.Profile,
                     DiscogsUrl = $"https://www.discogs.com/label/{id}" };
             }
         }
-        if (kind == "artist")
+        else
         {
             var localId = await catalog.FindArtistForLibraryNameAsync(name, ct);
-            if (localId.HasValue)
-                id = await db.CatalogArtists.Where(a => a.Id == localId).Select(a => (long?)a.DiscogsId).SingleOrDefaultAsync(ct);
+            if (localId.HasValue && await db.CatalogArtists.AsNoTracking().SingleOrDefaultAsync(a => a.Id == localId, ct) is {} local)
+            {
+                id = local.DiscogsId;
+                Stored("profile", local.Profile, "discogs", local);
+                Stored("realName", local.RealName, "discogs", local);
+                fallback = fallback with { DiscogsId = id, CatalogId = local.Id, Profile = local.Profile, RealName = local.RealName,
+                    DiscogsUrl = $"https://www.discogs.com/artist/{id}" };
+            }
         }
         try
         {
@@ -143,7 +195,8 @@ internal static partial class LibraryProfiles
             fallback = fallback with { DiscogsId = id };
             var snapshot = await db.CatalogRawSnapshots.AsNoTracking()
                 .Where(s => s.ResourceKind == kind && s.DiscogsId == id)
-                .OrderByDescending(s => s.FetchedAtUtc).Select(s => s.PayloadJson).FirstOrDefaultAsync(ct);
+                .OrderByDescending(s => s.FetchedAtUtc).ThenByDescending(s => s.Id).FirstOrDefaultAsync(ct);
+            string version;
             if (kind == "label")
             {
                 DiscogsLabel? label;
@@ -152,25 +205,34 @@ internal static partial class LibraryProfiles
                     var document = await discogs.GetLabelAsync(id.Value, ct);
                     if (document == null) return Results.Ok(fallback);
                     await ingestor.UpsertLabelAsync(document, ct);
+                    version = ProfileSelection.Version(document.RawJson);
                     label = document.Value;
                 }
-                else label = JsonSerializer.Deserialize<DiscogsLabel>(snapshot, DiscogsJson.Options);
+                else
+                {
+                    version = snapshot.PayloadHash;
+                    label = JsonSerializer.Deserialize<DiscogsLabel>(snapshot.PayloadJson, DiscogsJson.Options);
+                }
                 if (label == null) return Results.Ok(fallback);
                 var country = fallback.Country ?? CountryFromProfile(label.Profile);
+                var selected = new Dictionary<string, ProfileEvidence>();
+                if (fallback.Country != null)
+                    selected["country"] = new("legacy-label", ProfileSelection.Version(fallback.Country), "stored-value");
+                if (label.Profile == null && fallback.Profile != null)
+                    selected["profile"] = fallback.Selection?.GetValueOrDefault("profile")
+                        ?? new("legacy-label", ProfileSelection.Version(fallback.Profile), "stored-value");
                 if (string.IsNullOrWhiteSpace(country))
                 {
-                    try
+                    var observation = await MusicBrainzObservation<string>.ReadAsync($"discogs-label-country-{id}",
+                        () => musicBrainz.CountryForDiscogsLabelAsync(id.Value, ct), cache, ct);
+                    if (observation != null)
                     {
-                        country = await cache.GetOrCreateAsync($"discogs-label-country-{id}", async entry =>
-                        {
-                            entry.AbsoluteExpirationRelativeToNow = TimeSpan.FromHours(12);
-                            return await musicBrainz.CountryForDiscogsLabelAsync(id.Value, ct);
-                        });
+                        country = observation.Value;
+                        selected["country"] = observation.Evidence with { Reason = "confirmed-label-relation" };
                     }
-                    catch (ProviderRateLimitedException) { }
-                    catch (OperationCanceledException) when (!ct.IsCancellationRequested) { }
                 }
                 return Results.Ok(await WithCatalogImagesAsync(fallback with {
+                    Selection = selected,
                     DiscogsId = id, Country = country,
                     Profile = label.Profile ?? fallback.Profile,
                     Image = Portrait(label.Images),
@@ -180,7 +242,7 @@ internal static partial class LibraryProfiles
                         .DistinctBy(l => l.Id).Select(l => new ProfileLink(l.Name!, $"https://www.discogs.com/label/{l.Id}")).ToArray(),
                     Links = (label.Urls ?? []).Select(Web).OfType<string>().Distinct().ToArray(),
                     DiscogsUrl = $"https://www.discogs.com/label/{id}"
-                }, CatalogEntityKind.Label, db, ct));
+                }, CatalogEntityKind.Label, version, db, ct));
             }
             DiscogsArtist? artist;
             if (snapshot == null)
@@ -189,14 +251,19 @@ internal static partial class LibraryProfiles
                 if (document == null) return Results.Ok(fallback);
                 await ingestor.UpsertArtistAsync(document, ct);
                 artist = document.Value;
+                version = ProfileSelection.Version(document.RawJson);
             }
-            else artist = JsonSerializer.Deserialize<DiscogsArtist>(snapshot, DiscogsJson.Options);
+            else
+            {
+                artist = JsonSerializer.Deserialize<DiscogsArtist>(snapshot.PayloadJson, DiscogsJson.Options);
+                version = snapshot.PayloadHash;
+            }
             return artist == null ? Results.NoContent() : Results.Ok(await WithCatalogImagesAsync(fallback with {
-                Profile = artist.Profile, Image = Portrait(artist.Images), RealName = artist.Realname,
+                Selection = null, Profile = artist.Profile, Image = Portrait(artist.Images), RealName = artist.Realname,
                 Aliases = Artists(artist.Aliases), Groups = Artists(artist.Groups), Members = Artists(artist.Members), Variations = artist.Namevariations ?? [],
                 Links = (artist.Urls ?? []).Select(Web).OfType<string>().Distinct().ToArray(),
                 DiscogsUrl = $"https://www.discogs.com/artist/{id}"
-            }, CatalogEntityKind.Artist, db, ct));
+            }, CatalogEntityKind.Artist, version, db, ct));
         }
         catch (Exception ex) when (ex is DiscogsApiException or ProviderRateLimitedException or HttpRequestException)
         {

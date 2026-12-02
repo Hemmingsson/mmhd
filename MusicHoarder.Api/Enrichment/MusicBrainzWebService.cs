@@ -120,13 +120,13 @@ public sealed partial class MusicBrainzWebService(
     public async Task<string?> CountryForDiscogsLabelAsync(long labelId, CancellationToken ct)
     {
         var resource = Uri.EscapeDataString($"https://www.discogs.com/label/{labelId}");
-        var entry = await GetAsync<JsonObject>($"url?resource={resource}&inc=label-rels&fmt=json", ct);
+        var entry = await GetAsync<JsonObject>($"url?resource={resource}&inc=label-rels&fmt=json", ct, preserveTransientFailure: true);
         if (entry?["relations"] is not JsonArray relations) return null;
         var ids = relations.Where(r => (string?)r?["type"] == "discogs")
             .Select(r => (string?)r?["label"]?["id"]).OfType<string>().Distinct().ToArray();
         if (ids.Length != 1 || !Guid.TryParse(ids[0], out var mbid)) return null;
 
-        var label = await GetAsync<JsonObject>($"label/{mbid:D}?fmt=json", ct);
+        var label = await GetAsync<JsonObject>($"label/{mbid:D}?fmt=json", ct, preserveTransientFailure: true);
         return (string?)label?["country"];
     }
 
@@ -235,12 +235,13 @@ public sealed partial class MusicBrainzWebService(
         return MusicBrainzResponseMapper.MapUrlRelations(dto?.Relations);
     }
 
-    private async Task<T?> GetAsync<T>(string relativeUrl, CancellationToken ct) where T : class
+    private async Task<T?> GetAsync<T>(string relativeUrl, CancellationToken ct, bool preserveTransientFailure = false) where T : class
     {
         using var lease = await RateLimiter.AcquireAsync(Math.Max(1, options.Value.MusicBrainzRequestsPerSecond), ct);
         if (!lease.IsAcquired)
         {
             logger.LogWarning("MusicBrainz rate limiter rejected the request");
+            if (preserveTransientFailure) throw new ProviderRateLimitedException(TimeSpan.FromSeconds(2));
             return null;
         }
 
@@ -258,6 +259,8 @@ public sealed partial class MusicBrainzWebService(
             if (!response.IsSuccessStatusCode)
             {
                 logger.LogWarning("MusicBrainz HTTP {Status} for {Url}", (int)response.StatusCode, relativeUrl);
+                if (preserveTransientFailure && ((int)response.StatusCode >= 500 || (int)response.StatusCode == 408))
+                    response.EnsureSuccessStatusCode();
                 return null;
             }
 
@@ -266,6 +269,7 @@ public sealed partial class MusicBrainzWebService(
         catch (HttpRequestException ex)
         {
             logger.LogWarning(ex, "MusicBrainz request failed for {Url}", relativeUrl);
+            if (preserveTransientFailure) throw;
             return null;
         }
         catch (TaskCanceledException) when (ct.IsCancellationRequested)

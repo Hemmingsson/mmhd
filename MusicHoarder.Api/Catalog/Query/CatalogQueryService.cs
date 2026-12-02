@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
 using MusicHoarder.Api.Catalog.Acquisition;
 using MusicHoarder.Api.Persistence;
 
@@ -8,7 +9,7 @@ namespace MusicHoarder.Api.Catalog.Query;
 /// Read side of the Discogs catalog. Ownership uses the ambient SongMetadata owner filter.
 /// Complexity notes (queries per call) are summarized on each public method.
 /// </summary>
-public sealed class CatalogQueryService(MusicHoarderDbContext db) : ICatalogQueryService
+public sealed class CatalogQueryService(MusicHoarderDbContext db, IConfiguration? configuration = null) : ICatalogQueryService
 {
     private const int FacetTop = 50;
 
@@ -93,6 +94,7 @@ public sealed class CatalogQueryService(MusicHoarderDbContext db) : ICatalogQuer
             .Where(e => e.OwnerKind == CatalogDiscographyOwner.Artist && e.OwnerId == id)
             .OrderBy(e => e.Master != null ? e.Master.Year : e.Release != null ? e.Release.Year : int.MaxValue)
             .ThenBy(e => e.Sequence)
+            .ThenBy(e => e.Id)
             .ToListAsync(ct);
 
         var discographyTotal = await db.CatalogDiscographyEntries.AsNoTracking()
@@ -127,7 +129,7 @@ public sealed class CatalogQueryService(MusicHoarderDbContext db) : ICatalogQuer
                     ? masterThumbs.GetValueOrDefault(mid) ?? e.Master?.Thumb
                     : null;
             return CatalogDtoMapper.MapDiscographyItem(e, e.Master, e.Release, owned, thumb);
-        }).ToList();
+        }).OrderByDescending(item => item.Owned).ToList();
 
         var topStyles = await db.CatalogReleaseStyles.AsNoTracking()
             .Where(rs => db.CatalogCredits.Any(c =>
@@ -260,7 +262,8 @@ public sealed class CatalogQueryService(MusicHoarderDbContext db) : ICatalogQuer
         var releases = entries.Select(e => CatalogDtoMapper.MapDiscographyItem(
             e, e.Master, e.Release,
             owned.Contains(e.Release?.DiscogsId ?? e.ItemDiscogsId),
-            e.ReleaseId is int rid ? thumbs.GetValueOrDefault(rid) ?? e.Release?.Thumb : e.Master?.Thumb)).ToList();
+            e.ReleaseId is int rid ? thumbs.GetValueOrDefault(rid) ?? e.Release?.Thumb : e.Master?.Thumb))
+            .OrderByDescending(item => item.Owned).ToList();
 
         return new CatalogLabelDetailDto(
             label.Id, label.DiscogsId, label.Name, label.Profile, label.ContactInfo,
@@ -473,7 +476,7 @@ public sealed class CatalogQueryService(MusicHoarderDbContext db) : ICatalogQuer
                 CatalogDtoMapper.FetchStateName(release.Master?.FetchState ?? CatalogFetchState.Listed));
         }
 
-        return new CatalogReleaseDetailDto(
+        var detail = new CatalogReleaseDetailDto(
             release.Id, release.DiscogsId, release.Title, release.ArtistDisplay, release.Year, release.Released,
             release.Country, release.Status, release.Notes,
             CatalogDtoMapper.FetchStateName(release.FetchState), release.DataQuality, release.DiscogsUri, release.FetchedAtUtc,
@@ -496,6 +499,10 @@ public sealed class CatalogQueryService(MusicHoarderDbContext db) : ICatalogQuer
             urls,
             externalIds.Select(CatalogDtoMapper.MapExternal).ToList(),
             new CatalogOwnershipDto(ownedSongs, ownedSongs > 0 ? 1 : 0));
+        if (configuration?.GetValue<bool?>("Catalog:ReadEditionClassifications") == false)
+            return detail;
+
+        return await EditionClassifications.ReadAsync(db, release, detail, ct);
     }
 
     /// <summary>~2–3 queries.</summary>
@@ -842,23 +849,49 @@ public sealed class CatalogQueryService(MusicHoarderDbContext db) : ICatalogQuer
         return q;
     }
 
-    private static IQueryable<CatalogRelease> ApplyReleaseSort(IQueryable<CatalogRelease> q, string? sort) =>
-        (sort ?? "year") switch
-        {
-            "-year" => q.OrderByDescending(r => r.Year).ThenBy(r => r.TitleKey).ThenBy(r => r.Id),
-            "title" => q.OrderBy(r => r.TitleKey).ThenBy(r => r.Id),
-            "added" => q.OrderByDescending(r => r.CreatedAtUtc).ThenBy(r => r.Id),
-            _ => q.OrderBy(r => r.Year).ThenBy(r => r.TitleKey).ThenBy(r => r.Id),
-        };
+    private IQueryable<long> ViewerOwnedReleaseDiscogsQuery() =>
+        db.Songs.AsNoTracking()
+            .Where(s => s.DeletedAtUtc == null && s.DiscogsReleaseId != null)
+            .Select(s => s.DiscogsReleaseId!.Value)
+            .Distinct();
 
-    private static IQueryable<CatalogMaster> ApplyMasterSort(IQueryable<CatalogMaster> q, string? sort) =>
-        (sort ?? "year") switch
+    private IQueryable<long> ViewerOwnedMasterDiscogsQuery() =>
+        db.Songs.AsNoTracking()
+            .Where(s => s.DeletedAtUtc == null && s.DiscogsMasterId != null)
+            .Select(s => s.DiscogsMasterId!.Value)
+            .Distinct();
+
+    private IQueryable<CatalogRelease> ApplyReleaseSort(IQueryable<CatalogRelease> q, string? sort)
+    {
+        var owned = ViewerOwnedReleaseDiscogsQuery();
+        return (sort ?? "year") switch
         {
-            "-year" => q.OrderByDescending(m => m.Year).ThenBy(m => m.TitleKey).ThenBy(m => m.Id),
-            "title" => q.OrderBy(m => m.TitleKey).ThenBy(m => m.Id),
-            "added" => q.OrderByDescending(m => m.CreatedAtUtc).ThenBy(m => m.Id),
-            _ => q.OrderBy(m => m.Year).ThenBy(m => m.TitleKey).ThenBy(m => m.Id),
+            "-year" => q.OrderByDescending(r => owned.Contains(r.DiscogsId))
+                .ThenByDescending(r => r.Year).ThenBy(r => r.TitleKey).ThenBy(r => r.Id),
+            "title" => q.OrderByDescending(r => owned.Contains(r.DiscogsId))
+                .ThenBy(r => r.TitleKey).ThenBy(r => r.Id),
+            "added" => q.OrderByDescending(r => owned.Contains(r.DiscogsId))
+                .ThenByDescending(r => r.CreatedAtUtc).ThenBy(r => r.Id),
+            _ => q.OrderByDescending(r => owned.Contains(r.DiscogsId))
+                .ThenBy(r => r.Year).ThenBy(r => r.TitleKey).ThenBy(r => r.Id),
         };
+    }
+
+    private IQueryable<CatalogMaster> ApplyMasterSort(IQueryable<CatalogMaster> q, string? sort)
+    {
+        var owned = ViewerOwnedMasterDiscogsQuery();
+        return (sort ?? "year") switch
+        {
+            "-year" => q.OrderByDescending(m => owned.Contains(m.DiscogsId))
+                .ThenByDescending(m => m.Year).ThenBy(m => m.TitleKey).ThenBy(m => m.Id),
+            "title" => q.OrderByDescending(m => owned.Contains(m.DiscogsId))
+                .ThenBy(m => m.TitleKey).ThenBy(m => m.Id),
+            "added" => q.OrderByDescending(m => owned.Contains(m.DiscogsId))
+                .ThenByDescending(m => m.CreatedAtUtc).ThenBy(m => m.Id),
+            _ => q.OrderByDescending(m => owned.Contains(m.DiscogsId))
+                .ThenBy(m => m.Year).ThenBy(m => m.TitleKey).ThenBy(m => m.Id),
+        };
+    }
 
     // --- ownership / media helpers ---
 

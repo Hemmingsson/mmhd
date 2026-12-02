@@ -108,6 +108,7 @@ public class AppleMusicEnrichmentProvider(
         var (effectiveArtist, albumArtist) = CatalogResultArtists.Resolve(song, track.Artist);
 
         return new EnrichmentProviderResult(
+            CoverUrl: track.CoverUrl,
             Artist: effectiveArtist,
             AlbumArtist: albumArtist,
             Title: string.IsNullOrWhiteSpace(track.Title) ? song.Title : track.Title,

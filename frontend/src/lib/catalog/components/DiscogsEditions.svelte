@@ -8,6 +8,7 @@
   import * as AlertDialog from '#lib/components/ui/alert-dialog/index.ts';
 
   import CatalogReleaseCard from '#lib/catalog/components/CatalogReleaseCard.svelte';
+  import { compareDiscogsEditions } from '#lib/catalog/discogs-edition-sort.ts';
   import type { CatalogDiscographyItemDto as LabelEdition } from '#lib/catalog/types.ts';
   let {
     id,
@@ -26,17 +27,7 @@
   const pending = new SvelteSet<number>();
   const finished = new SvelteSet<number>();
   let limit = $state(50);
-  const ordered = $derived(
-    entries.toSorted((a, b) => {
-      if (sort !== 'title') {
-        if (!a.year && b.year) return 1;
-        if (a.year && !b.year) return -1;
-        const delta = (b.year ?? 0) - (a.year ?? 0);
-        if (delta) return sort === 'newest' ? delta : -delta;
-      }
-      return (a.title ?? '').localeCompare(b.title ?? '') || a.discogsId - b.discogsId;
-    })
-  );
+  const ordered = $derived(entries.toSorted((a, b) => compareDiscogsEditions(a, b, sort)));
   const remaining = $derived(ordered.filter((row) => edition(row) && !finished.has(edition(row)!)));
   async function load() {
     busy = true;
