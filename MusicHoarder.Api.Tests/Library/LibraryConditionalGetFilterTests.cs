@@ -128,6 +128,24 @@ public class LibraryConditionalGetFilterTests
     }
 
     [Fact]
+    public async Task ownerIdentities_query_still_answers_conditional_get()
+    {
+        // Retired with Owner* tables (qczdaewo): must not skip the stamp when this query flag is present.
+        var first = await Run(stamp: "s1", path: "/api/albums", query: "?ownerIdentities=true");
+
+        Assert.NotNull(first.Etag);
+
+        var second = await Run(
+            stamp: "s1",
+            path: "/api/albums",
+            query: "?ownerIdentities=true",
+            ifNoneMatch: first.Etag);
+
+        Assert.False(second.HandlerRan);
+        Assert.Equal(304, second.Status);
+    }
+
+    [Fact]
     public async Task A_handler_that_throws_leaves_no_tag_on_the_response()
     {
         var http = NewContext("/songs", "", ifNoneMatch: null, new FakeStamp(() => "s1"));

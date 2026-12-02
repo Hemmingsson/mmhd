@@ -27,6 +27,7 @@ public class LibraryListsConditionalGetTests
     [InlineData("/songs", "")]
     [InlineData("/api/albums", "")]
     [InlineData("/api/albums", "?builtOnly=false&merge=false")]
+    [InlineData("/api/albums", "?ownerIdentities=true")]
     public async Task The_list_is_sent_once_and_then_confirmed_with_304(string route, string query)
     {
         var app = await NewApp(() => "library-v1");
