@@ -7,9 +7,22 @@
 
   type Props = {
     tracks: CatalogTrackDto[];
+    selectable?: boolean;
+    selectedSequences?: ReadonlySet<number>;
+    onToggleTrack?: (sequence: number) => void;
     class?: string;
   };
-  const { tracks, class: className }: Props = $props();
+  const {
+    tracks,
+    selectable = false,
+    selectedSequences,
+    onToggleTrack,
+    class: className
+  }: Props = $props();
+
+  function isSelected(sequence: number): boolean {
+    return selectedSequences?.has(sequence) ?? false;
+  }
 </script>
 
 {#snippet trackRow(track: CatalogTrackDto, depth: number)}
@@ -27,10 +40,21 @@
     <li
       class={cn(
         'border-separator flex flex-col gap-0.5 border-b py-2 last:border-b-0',
-        depth > 0 && 'pl-4'
+        depth > 0 && 'pl-4',
+        selectable && isSelected(track.sequence) && 'bg-accent/40'
       )}
     >
       <div class="flex items-baseline gap-3">
+        {#if selectable && onToggleTrack}
+          <input
+            type="checkbox"
+            class="mt-0.5 size-4 shrink-0 rounded border-(--border)"
+            checked={isSelected(track.sequence)}
+            disabled={track.owned}
+            aria-label={`Select ${track.title}`}
+            onchange={() => onToggleTrack(track.sequence)}
+          />
+        {/if}
         <span class="text-muted-foreground text-footnote w-10 shrink-0 tabular-nums md:text-xs"
           >{track.position ?? ''}</span
         >

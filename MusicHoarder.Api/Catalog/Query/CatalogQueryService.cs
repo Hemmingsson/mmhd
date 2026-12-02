@@ -8,7 +8,7 @@ namespace MusicHoarder.Api.Catalog.Query;
 /// Read side of the Discogs catalog. Ownership uses the ambient SongMetadata owner filter.
 /// Complexity notes (queries per call) are summarized on each public method.
 /// </summary>
-public sealed class CatalogQueryService(MusicHoarderDbContext db) : ICatalogQueryService
+public sealed class CatalogQueryService(MusicHoarderDbContext db, IConfiguration? configuration = null) : ICatalogQueryService
 {
     private const int FacetTop = 50;
 
@@ -473,7 +473,7 @@ public sealed class CatalogQueryService(MusicHoarderDbContext db) : ICatalogQuer
                 CatalogDtoMapper.FetchStateName(release.Master?.FetchState ?? CatalogFetchState.Listed));
         }
 
-        return new CatalogReleaseDetailDto(
+        var detail = new CatalogReleaseDetailDto(
             release.Id, release.DiscogsId, release.Title, release.ArtistDisplay, release.Year, release.Released,
             release.Country, release.Status, release.Notes,
             CatalogDtoMapper.FetchStateName(release.FetchState), release.DataQuality, release.DiscogsUri, release.FetchedAtUtc,
@@ -496,6 +496,10 @@ public sealed class CatalogQueryService(MusicHoarderDbContext db) : ICatalogQuer
             urls,
             externalIds.Select(CatalogDtoMapper.MapExternal).ToList(),
             new CatalogOwnershipDto(ownedSongs, ownedSongs > 0 ? 1 : 0));
+        if (configuration?.GetValue<bool?>("Catalog:ReadEditionClassifications") == false)
+            return detail;
+
+        return await EditionClassifications.ReadAsync(db, release, detail, ct);
     }
 
     /// <summary>~2–3 queries.</summary>

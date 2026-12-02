@@ -128,7 +128,8 @@ public class CatalogEndpointsTests
             Microsoft.Extensions.Options.Options.Create(new MusicEnricherOptions { SourceDirectory = "/s", DestinationDirectory = "/d" }));
 
         var result = await CatalogEndpoints.Acquire(
-            graph.Release.Id, null, acquisition, new TestCurrentUserAccessor(TestCurrentUserAccessor.OwnerUser), default);
+            graph.Release.Id, null, acquisition, TrackAcquisition(db, new EmptyDeezer()),
+            new TestCurrentUserAccessor(TestCurrentUserAccessor.OwnerUser), default);
 
         Assert.Equal(StatusCodes.Status409Conflict, Status(result));
         var body = Value<CatalogAcquireResultDto>(result);
@@ -152,6 +153,7 @@ public class CatalogEndpointsTests
             graph.Release.Id,
             new CatalogEndpoints.CatalogAcquireRequest("55"),
             acquisition,
+            TrackAcquisition(db, deezer),
             new TestCurrentUserAccessor(TestCurrentUserAccessor.OwnerUser),
             default);
 
@@ -171,7 +173,8 @@ public class CatalogEndpointsTests
             Microsoft.Extensions.Options.Options.Create(new MusicEnricherOptions { SourceDirectory = "/s", DestinationDirectory = "/d" }));
 
         var result = await CatalogEndpoints.Acquire(
-            404, null, acquisition, new TestCurrentUserAccessor(TestCurrentUserAccessor.OwnerUser), default);
+            404, null, acquisition, TrackAcquisition(db, new EmptyDeezer()),
+            new TestCurrentUserAccessor(TestCurrentUserAccessor.OwnerUser), default);
 
         Assert.Equal(StatusCodes.Status404NotFound, Status(result));
     }
@@ -289,5 +292,13 @@ public class CatalogEndpointsTests
             Task.FromResult<DeezerPlaylistSummary?>(null);
         public Task<DeezerPlaylistTracksResult> GetPlaylistTracksAsync(string id, int? maxTracks = null, CancellationToken ct = default) =>
             Task.FromResult(new DeezerPlaylistTracksResult([], true));
+    }
+
+    private static CatalogTrackAcquisitionService TrackAcquisition(MusicHoarderDbContext db, IDeezerCatalogService deezer)
+    {
+        var options = Microsoft.Extensions.Options.Options.Create(ArtistTestKit.EnricherOptions());
+        var queuer = new ArtistReleaseQueuer(db, deezer, new ArtistTestKit.NoIdentities(), options,
+            NullLogger<ArtistReleaseQueuer>.Instance);
+        return new CatalogTrackAcquisitionService(db, deezer, queuer, options);
     }
 }

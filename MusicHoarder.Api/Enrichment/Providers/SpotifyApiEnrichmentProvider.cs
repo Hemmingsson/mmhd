@@ -154,6 +154,7 @@ public class SpotifyApiEnrichmentProvider(
         var (effectiveArtist, albumArtist) = CatalogResultArtists.Resolve(song, track.Artist, track.Artists);
 
         return new EnrichmentProviderResult(
+            CoverUrl: track.AlbumArtUrl ?? album?.ImageUrl,
             Artist: effectiveArtist,
             AlbumArtist: albumArtist,
             Title: string.IsNullOrWhiteSpace(track.Title) ? song.Title : track.Title,

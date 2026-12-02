@@ -47,7 +47,7 @@ public class ManualReviewUndoTests
                 Album: "Deira",
                 Title: "MITSUBISHI",
                 Year: 2026,
-                TrackNumber: 3), db);
+                TrackNumber: 3, Label: "  ", CatalogNumber: "  HONEY004  "), db);
             Assert.Equal(StatusCodes.Status200OK, Assert.IsAssignableFrom<IStatusCodeHttpResult>(result).StatusCode);
         }
 
@@ -56,6 +56,8 @@ public class ManualReviewUndoTests
             var song = await approved.Songs.FirstAsync(s => s.Id == songId);
             Assert.Equal(EnrichmentStatus.Matched, song.EnrichmentStatus);
             Assert.True(song.IsManuallyApproved);
+            Assert.Null(song.Label);
+            Assert.Equal("HONEY004", song.CatalogNumber);
             Assert.Equal("MITSUBISHI", song.Title);
         }
 
@@ -71,6 +73,8 @@ public class ManualReviewUndoTests
             Assert.Null(song.AlbumArtist);
             Assert.Equal("Untitled Demos", song.Album);
             Assert.Equal("mitsubishi (demo)", song.Title);
+            Assert.Equal("Original Records", song.Label);
+            Assert.Null(song.CatalogNumber);
             Assert.Null(song.Year);
             Assert.Equal(7, song.TrackNumber);
             Assert.Equal(EnrichmentStatus.Pending, song.EnrichmentStatus);
@@ -96,8 +100,35 @@ public class ManualReviewUndoTests
         await SongsEndpoints.ManualReviewTrack(song.Id, new ManualReviewRequest("approve", Title: "MITSUBISHI"), db);
 
         Assert.Equal("MITSUBISHI", song.Title);
+        Assert.Equal("Original Records", song.Label);
         song.ResetEnrichment(restoreOriginal: true, force: true);
         Assert.Equal("mitsubishi (demo)", song.Title);
+    }
+
+    [Fact]
+    public async Task Approving_embedded_restores_empty_fields_and_drops_provider_identity()
+    {
+        await using var db = CreateDb(Guid.NewGuid().ToString("N"));
+        var song = NeedsReviewSong();
+        song.CaptureOriginalMetadata();
+        song.Title = "Unrelated provider title";
+        song.Year = 2026;
+        song.MusicBrainzReleaseId = "wrong release";
+        song.MatchedBy = "Apple Music";
+        song.MatchConfidence = 0.27;
+        db.Songs.Add(song);
+        await db.SaveChangesAsync();
+
+        await SongsEndpoints.ManualReviewTrack(song.Id, new ManualReviewRequest("approve", UseEmbedded: true), db);
+        await db.Entry(song).ReloadAsync();
+
+        Assert.True(song.IsManuallyApproved);
+        Assert.Equal(EnrichmentStatus.Matched, song.EnrichmentStatus);
+        Assert.Equal("mitsubishi (demo)", song.Title);
+        Assert.Null(song.Year);
+        Assert.Null(song.MusicBrainzReleaseId);
+        Assert.Null(song.MatchConfidence);
+        Assert.Null(song.MatchedBy);
     }
 
     private static SongMetadata NeedsReviewSong() => new()
@@ -109,6 +140,7 @@ public class ManualReviewUndoTests
         FileSizeBytes = 1000,
         LastModifiedUtc = DateTime.UtcNow,
         IndexedAtUtc = DateTime.UtcNow,
+        Label = "Original Records",
         Artist = "saint levant",
         Album = "Untitled Demos",
         Title = "mitsubishi (demo)",

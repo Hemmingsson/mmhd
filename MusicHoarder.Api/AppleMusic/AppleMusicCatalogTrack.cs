@@ -13,7 +13,9 @@ public record AppleMusicCatalogTrack(
     int? TrackNumber,
     int DurationMs,
     string? Isrc,
-    string[]? Tags = null);
+    string[]? Tags = null,
+    string? CoverUrl = null,
+    long? CollectionId = null);
 
 /// <summary>An album search hit (<c>entity=album</c>) carrying enough identity to verify the match.</summary>
 public record AppleAlbumCandidate(string CollectionId, string? CollectionName, string? ArtistName);
@@ -25,7 +27,8 @@ public record AppleAlbumDetail(
     string? Artist,
     int? Year,
     string? ArtworkUrl,
-    IReadOnlyList<AppleAlbumTrackItem> Tracks);
+    IReadOnlyList<AppleAlbumTrackItem> Tracks,
+    int? ExpectedTrackCount = null);
 
 /// <param name="Artist">The track's own artist credit, which differs from the album's on a compilation.</param>
 public record AppleAlbumTrackItem(

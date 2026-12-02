@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { afterNavigate } from '$app/navigation';
   import { page } from '$app/state';
   import { ExternalLink } from '@lucide/svelte';
   import { fetchCatalogArtist } from '#lib/catalog/api.ts';
@@ -19,6 +20,10 @@
   );
 
   let roleFilter = $state<string | null>(null);
+
+  afterNavigate(({ from, to }) => {
+    if (from?.params?.id !== to?.params?.id) roleFilter = null;
+  });
 
   function rolesOf(detail: CatalogArtistDetailDto): string[] {
     return [
@@ -190,9 +195,14 @@
             </div>
           {/if}
           <ul class="flex flex-col">
-            {#each shownOf(detail) as item (item.kind + ':' + (item.releaseId ?? item.masterId ?? item.discogsId))}
-              <li>
-                <CatalogReleaseCard {item} href={hrefFor(item)} />
+            {#each shownOf(detail) as item (item)}
+              <li class="md:flex md:items-center">
+                <CatalogReleaseCard {item} href={hrefFor(item)} class="min-w-0 flex-1" />
+                {#if !item.owned}
+                  <span class="text-muted-foreground hidden px-2 text-xs md:inline"
+                    >Catalog only</span
+                  >
+                {/if}
               </li>
             {/each}
           </ul>

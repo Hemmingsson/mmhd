@@ -28,13 +28,14 @@ class ArtistShelves {
 
   async load(): Promise<void> {
     const token = ++this.#token;
-    const [follows, suggestions] = await Promise.allSettled([
-      fetchFollowing(),
-      fetchArtistSuggestions()
+    await Promise.allSettled([
+      fetchFollowing().then((data) => {
+        if (token === this.#token) this.follows = data.follows;
+      }),
+      fetchArtistSuggestions().then((data) => {
+        if (token === this.#token) this.suggestions = data;
+      })
     ]);
-    if (token !== this.#token) return;
-    if (follows.status === 'fulfilled') this.follows = follows.value.follows;
-    if (suggestions.status === 'fulfilled') this.suggestions = suggestions.value;
   }
 
   /**

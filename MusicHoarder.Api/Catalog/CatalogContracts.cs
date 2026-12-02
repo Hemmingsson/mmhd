@@ -159,7 +159,13 @@ public sealed record CatalogReleaseDetailDto(
     IReadOnlyList<CatalogImageDto> Images,
     IReadOnlyList<CatalogUrlDto> Urls,
     IReadOnlyList<CatalogExternalIdDto> ExternalIds,
-    CatalogOwnershipDto Ownership);
+    CatalogOwnershipDto Ownership)
+{
+    public IReadOnlyList<CatalogClassification> Classifications { get; init; } = [];
+    public IReadOnlyList<string>? PersonalTags { get; init; }
+}
+
+public sealed record CatalogClassification(string Original, string Source, string Field, string Kind, string? Canonical, int? GenreId);
 
 /// <param name="Artist">Null id when the credited artist has no catalog row yet.</param>
 public sealed record CatalogCreditDto(
@@ -211,13 +217,17 @@ public sealed record CatalogAvailabilityDto(
     IReadOnlyList<CatalogPurchaseLinkDto> PurchaseLinks);
 
 /// <param name="Status">"queued", "already-owned", "unavailable" (HTTP 409), "not-found" (404).</param>
+public sealed record CatalogAcquireTrackOutcomeDto(
+    int Sequence, string? Position, string Title, string Status, string? Reason = null);
+
 public sealed record CatalogAcquireResultDto(
     string Status,
     int Queued,
     string? ProviderEditionId,
     string? Message,
     IReadOnlyList<CatalogPurchaseLinkDto> PurchaseLinks,
-    int AlreadyOwned = 0, int AlreadyQueued = 0, int Capped = 0);
+    int AlreadyOwned = 0, int AlreadyQueued = 0, int Capped = 0,
+    IReadOnlyList<CatalogAcquireTrackOutcomeDto>? Tracks = null);
 
 public sealed record CatalogIdentityCandidateDto(
     int DecisionId, string TargetKind, long DiscogsId, string? TargetName, string Method,

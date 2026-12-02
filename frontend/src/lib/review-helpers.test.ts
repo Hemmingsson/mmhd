@@ -1,5 +1,11 @@
+import type { EnrichmentDetail } from './api-client';
 import { describe, expect, it } from 'vitest';
 import {
+  beforeAfterRows,
+  extraReviewFields,
+  candidatesFromDetail,
+  reviewOverrides,
+  releaseSuggestions,
   reasonFor,
   confidencePercent,
   providerLabel,
@@ -65,4 +71,88 @@ describe('Discogs provider names', () => {
       'https://www.discogs.com/search/?q=Aphex%20Twin%20Xtal&type=all'
     );
   });
+});
+
+describe('release tag review', () => {
+  it('omits untouched fields, trims edits and sends explicit clears', () => {
+    const current = { label: 'Honey Butter Records', catalogNumber: 'HONEY004' };
+    expect(reviewOverrides({}, current)).toEqual({});
+    expect(reviewOverrides(current, current)).toEqual({});
+    expect(reviewOverrides({ label: '  ', catalogNumber: ' HONEY005 ' }, current)).toEqual({
+      label: '',
+      catalogNumber: 'HONEY005'
+    });
+    expect(reviewOverrides({ catalogNumber: '' }, {})).toEqual({});
+  });
+
+  it('keeps embedded tags visible separately from the provider values to apply', () => {
+    const detail: EnrichmentDetail = {
+      id: 1,
+      fileName: 'Track.mp3',
+      sourcePath: 'Track.mp3',
+      enrichmentStatus: 'NeedsReview',
+      originalMetadataCaptured: true,
+      source: { label: 'Embedded label' },
+      current: {},
+      matchedBy: 'MusicBrainz',
+      changeLog: [],
+      diff: [],
+      providerAttempts: [
+        {
+          provider: 'MusicBrainz',
+          status: 'Matched',
+          attemptedAtUtc: '',
+          candidate: { label: 'Provider label', catalogNumber: 'HONEY004' }
+        }
+      ]
+    };
+    expect(candidatesFromDetail(detail)[0].fields).toMatchObject({
+      label: 'Provider label',
+      catalogNumber: 'HONEY004'
+    });
+    expect(beforeAfterRows(detail).find((row) => row.key === 'label')).toMatchObject({
+      embedded: 'Embedded label',
+      sourceLabel: null
+    });
+  });
+
+  it('keeps competing pairs separate and identifies where each came from', () => {
+    const filenameSuggestion = { label: 'Honey Butter Records', catalogNumber: 'HONEY004' };
+    const librarySuggestions = [
+      { label: 'Honey Butter Records', catalogNumber: 'HONEY004D', trackCount: 3 },
+      { label: 'Another label', catalogNumber: null, trackCount: 1 }
+    ];
+    expect(releaseSuggestions({ filenameSuggestion, librarySuggestions })).toEqual([
+      { ...filenameSuggestion, source: 'Filename' },
+      { ...librarySuggestions[0], source: 'Library · 3 tracks' },
+      { ...librarySuggestions[1], source: 'Library · 1 track' }
+    ]);
+  });
+});
+
+it('compares saved release metadata and provider suggestions against the embedded selection', () => {
+  const detail: EnrichmentDetail = {
+    id: 1,
+    fileName: 'track.flac',
+    sourcePath: 'track.flac',
+    enrichmentStatus: 'NeedsReview',
+    originalMetadataCaptured: true,
+    source: { discNumber: 1 },
+    current: { discNumber: 2, genre: 'Electronic', tags: ['Acid', 'Ambient'] },
+    changeLog: [],
+    diff: [],
+    providerAttempts: [
+      { provider: 'Deezer', status: 'Matched', attemptedAtUtc: '', candidate: { genre: 'House' } }
+    ]
+  };
+  const candidates = candidatesFromDetail(detail);
+  const provider = extraReviewFields(detail, candidates[0].key, candidates);
+  expect(provider.find((r) => r.key === 'genre')).toMatchObject({
+    final: 'Electronic',
+    suggestion: 'Deezer · House'
+  });
+  const embedded = extraReviewFields(detail, 'embedded', candidates);
+  expect(embedded.find((r) => r.key === 'discNumber')?.final).toBe('1');
+  expect(embedded.find((r) => r.key === 'genre')?.final).toBe('');
+  expect(embedded.find((r) => r.key === 'tags')?.final).toBe('Acid · Ambient');
 });

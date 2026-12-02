@@ -54,6 +54,7 @@ public static class DiscogsServiceCollectionExtensions
         services.AddScoped<ICatalogQueryService, CatalogQueryService>();
         services.AddScoped<ICatalogEditionQueuer, CatalogEditionQueuer>();
         services.AddScoped<ICatalogAcquisitionService, CatalogAcquisitionService>();
+        services.AddScoped<CatalogTrackAcquisitionService>();
         services.AddHostedService<CatalogBackfillWorker>();
         services.AddHostedService<CatalogImageWorker>();
 

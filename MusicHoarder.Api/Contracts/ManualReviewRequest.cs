@@ -8,4 +8,7 @@ public record ManualReviewRequest(
     string? Album = null,
     string? Title = null,
     int? Year = null,
-    int? TrackNumber = null);
+    int? TrackNumber = null,
+    string? Label = null,
+    string? CatalogNumber = null,
+    bool UseEmbedded = false);

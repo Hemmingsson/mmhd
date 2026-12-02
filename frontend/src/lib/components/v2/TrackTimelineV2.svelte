@@ -1,4 +1,7 @@
 <script lang="ts">
+  import { untrack } from 'svelte';
+  import { songsStore } from '#lib/stores/songs.svelte.ts';
+  import { createTimelineLoader, emptyTimeline } from './track-timeline-loader.ts';
   import PageToolbarV2 from '#lib/components/v2/PageToolbarV2.svelte';
   import {
     ChevronRight,
@@ -32,10 +35,7 @@
     fetchSongQualityGrade,
     fetchSongs,
     mapEnrichmentStatus,
-    soulseek,
-    type ApiSong,
-    type EnrichmentDetail,
-    type SongQualityGradeView
+    soulseek
   } from '#lib/api-client.ts';
   import {
     buildTimeline,
@@ -60,38 +60,30 @@
   const { songId }: Props = $props();
 
   // ── data layer (reuses the existing api-client) ────────────────────────────
-  let song = $state<ApiSong | null>(null);
-  let detail = $state<EnrichmentDetail | null>(null);
-  let grade = $state<SongQualityGradeView | null>(null);
-  let loaded = $state(false);
-  let loadError = $state<string | null>(null);
+  let data = $state(emptyTimeline(0));
+  // Identity is checked during render too: props can change before the loading effect runs.
+  const current = $derived(data.id === songId ? data : emptyTimeline(songId));
+  const song = $derived(current.song);
+  const detail = $derived(current.detail);
+  const grade = $derived(current.grade);
+  const loaded = $derived(!current.songPending);
+  const loadError = $derived(current.error);
   let reenriching = $state(false);
 
-  async function loadAll(id: number) {
-    loaded = false;
-    loadError = null;
-    // The API has no single-song GET; resolve from the full list (the same source
-    // every other v2 surface reads), then layer the enrichment + quality detail.
-    const [songsRes, detailRes, gradeRes] = await Promise.allSettled([
-      fetchSongs(),
-      fetchEnrichmentDetail(id),
-      fetchSongQualityGrade(id)
-    ]);
-
-    if (songsRes.status === 'fulfilled') {
-      song = songsRes.value.find((s) => s.id === id) ?? null;
-      if (!song) loadError = 'This track is not in the library index.';
-    } else {
-      loadError = 'Could not load the track.';
+  const loader = createTimelineLoader({
+    cachedSong: (id) => untrack(() => songsStore.songsById.get(id)),
+    songs: fetchSongs,
+    detail: fetchEnrichmentDetail,
+    grade: fetchSongQualityGrade,
+    publish: (next) => {
+      data = next;
     }
-    // Detail / grade are optional — a song may not be enriched or graded yet.
-    detail = detailRes.status === 'fulfilled' ? detailRes.value : null;
-    grade = gradeRes.status === 'fulfilled' ? gradeRes.value : null;
-    loaded = true;
-  }
+  });
+  const loadAll = loader.load;
 
   $effect(() => {
     void loadAll(songId);
+    return () => loader.cancel();
   });
 
   // ── derived display values (all from REAL data) ─────────────────────────────
@@ -115,6 +107,8 @@
     QUEUED: 'Queued'
   };
   const decision = $derived.by(() => {
+    if (current.detailPending) return 'Loading…';
+    if (current.detailError) return 'Unavailable';
     const code = decisionLabel(detail);
     if (DECISION_WORDS[code]) return DECISION_WORDS[code];
     // No enrichment detail: fall back to the song's own status.
@@ -131,6 +125,8 @@
     return code.charAt(0) + code.slice(1).toLowerCase();
   });
   const confidence = $derived.by(() => {
+    if (current.detailPending) return 'Loading…';
+    if (current.detailError) return 'Unavailable';
     const value = song?.matchConfidence ?? detail?.matchConfidence ?? null;
     const by = song?.matchedBy ?? detail?.matchedBy ?? null;
     if (value == null) return by ?? 'No winning match';
@@ -151,7 +147,15 @@
     if (ms < 60_000) return `${(ms / 1000).toFixed(1)} sec`;
     return formatTotalDuration(ms / 1000);
   }
-  const wallClock = $derived(song ? readableElapsed(elapsedMs(detail)) : '—');
+  const wallClock = $derived(
+    current.detailPending
+      ? 'Loading…'
+      : current.detailError
+        ? 'Unavailable'
+        : song
+          ? readableElapsed(elapsedMs(detail))
+          : '—'
+  );
 
   const sourcePath = $derived(song?.sourcePath ?? '');
   const destinationPath = $derived(song?.destinationPath ?? null);
@@ -220,10 +224,11 @@
   // Re-enrich is an admin endpoint; it used to be offered to everyone and fail silently.
   async function handleReenrich() {
     if (!song || reenriching) return;
+    const id = song.id;
     reenriching = true;
     try {
-      await enrichSong(song.id, true);
-      await loadAll(song.id);
+      await enrichSong(id, true);
+      if (songId === id) await loadAll(id, true);
     } catch (err) {
       toast.error('Could not re-enrich this track', {
         description: err instanceof Error ? err.message : undefined
@@ -285,12 +290,13 @@
   });
 
   async function handleFindBetterQuality() {
-    if (!song || requestingUpgrade || detail?.upgrade?.active) return;
+    if (!song || current.detailPending || requestingUpgrade || detail?.upgrade?.active) return;
+    const id = song.id;
     requestingUpgrade = true;
     upgradeRequestError = null;
     try {
-      await soulseek.requestUpgrade({ songId: song.id });
-      await loadAll(song.id);
+      await soulseek.requestUpgrade({ songId: id });
+      if (songId === id) await loadAll(id, true);
     } catch (err) {
       upgradeRequestError = err instanceof Error ? err.message : 'Could not queue the upgrade.';
     } finally {
@@ -382,7 +388,10 @@
             {#if soulseekConfigured}
               <DropdownMenu.Item
                 onSelect={handleFindBetterQuality}
-                disabled={requestingUpgrade || !song || detail?.upgrade?.active === true}
+                disabled={current.detailPending ||
+                  requestingUpgrade ||
+                  !song ||
+                  detail?.upgrade?.active === true}
               >
                 {#if requestingUpgrade || detail?.upgrade?.active}
                   <Loader2 class="animate-spin" />
@@ -435,7 +444,7 @@
       </div>
       <Skeleton class="mx-4 h-40 rounded-xl md:mx-0" />
       <Skeleton class="mx-4 h-28 rounded-xl md:mx-0" />
-    {:else if loadError || !song}
+    {:else if !song}
       <div class="flex flex-col items-center gap-3 px-6 py-10 text-center">
         <AlertTriangle class="text-muted-foreground size-7" aria-hidden="true" />
         <h2 class="text-headline">Track not found</h2>
@@ -450,6 +459,9 @@
         </a>
       </div>
     {:else}
+      {#if loadError}
+        <p class="text-subheadline text-muted-foreground px-4 md:px-0" role="status">{loadError}</p>
+      {/if}
       <!-- The album page's hero: the art, the title, one subtitle line. Centred on a phone,
            side by side on a desktop. -->
       <section
@@ -480,9 +492,18 @@
         <GroupedList.Row label="Confidence" value={confidence} />
         <GroupedList.Row
           label="Providers"
-          value={`${providerAttemptCount} (${contributingCount} contributed)`}
+          value={current.detailPending
+            ? 'Loading…'
+            : current.detailError
+              ? 'Unavailable'
+              : `${providerAttemptCount} (${contributingCount} contributed)`}
         />
-        {#if grade?.graded && grade.score != null}
+        {#if current.gradePending || current.gradeError}
+          <GroupedList.Row
+            label="AI grade"
+            value={current.gradePending ? 'Loading…' : 'Unavailable'}
+          />
+        {:else if grade?.graded && grade.score != null}
           <GroupedList.Row
             label="AI grade"
             value={`${grade.score}/100${grade.verdict ? ` · ${grade.verdict}` : ''}`}
@@ -561,11 +582,18 @@
       <GroupedList.Section
         headingLevel={3}
         header="Providers that contributed"
-        footer={contributed.length === 0
-          ? 'Nothing matched. Re-enrich, or open the track in review to set the fields yourself.'
-          : `${contributed.length} of ${providerAttemptCount} ${providerAttemptCount === 1 ? 'provider' : 'providers'} returned data this track used.`}
+        footer={current.detailPending || current.detailError
+          ? undefined
+          : contributed.length === 0
+            ? 'Nothing matched. Re-enrich, or open the track in review to set the fields yourself.'
+            : `${contributed.length} of ${providerAttemptCount} ${providerAttemptCount === 1 ? 'provider' : 'providers'} returned data this track used.`}
       >
-        {#if contributed.length === 0}
+        {#if current.detailPending || current.detailError}
+          <GroupedList.Row
+            label={current.detailPending ? 'Loading providers…' : 'Providers unavailable'}
+            disabled
+          />
+        {:else if contributed.length === 0}
           <GroupedList.Row label="None" disabled />
         {:else}
           {#each contributed as c (c.label)}
@@ -583,13 +611,20 @@
         <h3 id="timeline-heading" class="text-footnote text-muted-foreground px-8 pb-1.5 md:px-4">
           Timeline
         </h3>
-        {#if timeline.length === 0}
+        {#if current.detailPending || current.gradePending || current.detailError || current.gradeError}
+          <p class="text-footnote text-muted-foreground px-8 pb-2 md:px-4" role="status">
+            {current.detailPending || current.gradePending
+              ? 'Loading timeline details…'
+              : 'Some timeline details could not be loaded.'}
+          </p>
+        {/if}
+        {#if timeline.length === 0 && !current.detailPending && !current.gradePending && !current.detailError && !current.gradeError}
           <p
             class="bg-card text-muted-foreground text-subheadline mx-4 rounded-xl px-4 py-6 text-center md:mx-0"
           >
             No pipeline events recorded for this track yet.
           </p>
-        {:else}
+        {:else if timeline.length > 0}
           <div class="mx-4 md:mx-0">
             <TimelineList events={timeline} />
           </div>

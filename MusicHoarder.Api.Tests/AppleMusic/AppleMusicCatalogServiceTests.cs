@@ -67,12 +67,25 @@ public class AppleMusicCatalogServiceTests
     }
 
     [Fact]
+    public async Task Track_search_keeps_the_collection_id_for_album_review()
+    {
+        const string json = """
+            {"results":[{"trackId":123,"trackName":"Asc","artistName":"Egor Vinogradov","collectionId":42,"collectionName":"004"}]}
+            """;
+        var handler = new FakeHttpHandler();
+        handler.AlwaysRespond(() => new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(json) });
+
+        var track = Assert.Single(await CreateService(handler).SearchTracksAsync("Egor Vinogradov Asc"));
+        Assert.Equal(42L, track.CollectionId);
+    }
+
+    [Fact]
     public async Task GetAlbumAsync_KeepsEachTracksOwnArtist()
     {
         // A compilation's tracks are credited to their own artists, not the album's.
         const string json = """
             {"resultCount":3,"results":[
-              {"wrapperType":"collection","collectionId":42,"collectionName":"Hits","artistName":"Various Artists","releaseDate":"2020-01-01T08:00:00Z"},
+              {"wrapperType":"collection","collectionId":42,"collectionName":"Hits","artistName":"Various Artists","trackCount":2,"releaseDate":"2020-01-01T08:00:00Z"},
               {"wrapperType":"track","trackId":1,"trackName":"One","artistName":"Artist A","discNumber":1,"trackNumber":1,"trackTimeMillis":200000},
               {"wrapperType":"track","trackId":2,"trackName":"Two","discNumber":1,"trackNumber":2,"trackTimeMillis":180000}
             ]}
@@ -85,6 +98,7 @@ public class AppleMusicCatalogServiceTests
         Assert.NotNull(album);
         Assert.Equal(["Artist A", null], album!.Tracks.Select(t => t.Artist));
         Assert.Equal(2020, album.Year);
+        Assert.Equal(2, album.ExpectedTrackCount);
     }
 
     private static HttpResponseMessage RateLimited(HttpStatusCode status, TimeSpan retryAfter)

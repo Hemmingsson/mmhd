@@ -20,9 +20,11 @@
   type Props = {
     releaseId: number;
     discogsId: number;
+    providerEditionId?: string | null;
     class?: string;
   };
-  const { releaseId, discogsId, class: className }: Props = $props();
+  let { releaseId, discogsId, providerEditionId = $bindable<string | null>(null), class: className }: Props =
+    $props();
 
   let searchQueued = $state(false);
   let reloadToken = $state(0);
@@ -43,6 +45,10 @@
   function editionId(availability: CatalogAvailabilityDto): string | null {
     return selectedEdition ?? availability.editions[0]?.editionId ?? null;
   }
+
+  $effect(() => {
+    providerEditionId = selectedEdition;
+  });
 
   async function acquire(availability: CatalogAvailabilityDto) {
     busy = true;
@@ -88,6 +94,12 @@
       toast.error(error instanceof Error ? error.message : 'Could not queue search');
     } finally {
       busy = false;
+    }
+  }
+
+  function syncDefaultEdition(availability: CatalogAvailabilityDto): void {
+    if (selectedEdition == null && availability.editions[0]) {
+      selectedEdition = availability.editions[0].editionId;
     }
   }
 
@@ -139,6 +151,7 @@
       <Skeleton class="h-4 w-1/2" />
     </div>
   {:then availability}
+    {syncDefaultEdition(availability)}
     <div class="flex items-start justify-between gap-3">
       <div>
         <h2 id="catalog-availability-heading" class="text-title-2 md:text-lg">Availability</h2>

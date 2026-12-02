@@ -37,11 +37,10 @@
   import ArtistShelvesV2 from '#lib/components/v2/ArtistShelvesV2.svelte';
   import TrackRowMenu, { activateTrack } from '#lib/components/v2/TrackRowMenu.svelte';
   import TrackRowText from '#lib/components/v2/TrackRowText.svelte';
-  import DiscogsEditions from '#lib/catalog/components/DiscogsEditions.svelte';
   import { fetchLibraryProfile } from '#lib/library/library-profile.ts';
   import LibraryProfileV2 from './LibraryProfileV2.svelte';
   import ArtistActionsV2 from '#lib/components/v2/ArtistActionsV2.svelte';
-  import ArtistDiscographyV2 from '#lib/components/v2/ArtistDiscographyV2.svelte';
+  import ArtistCatalogV2 from '#lib/components/v2/ArtistCatalogV2.svelte';
   import { ArtistPageState } from '#lib/stores/artist-page.svelte.ts';
   import { popularSongs, releaseCaption } from '#lib/artist-discography.ts';
   import type { ArtistRelease } from '#lib/api-client.ts';
@@ -676,7 +675,7 @@
   );
   const showCatalog = $derived(isArtistView && isAdmin(page.data.user));
   const artistPage = new ArtistPageState();
-  $effect(() => {
+  $effect.pre(() => {
     if (showCatalog && artistName && untrack(() => artistPage.artist) !== artistName) {
       void artistPage.load(artistName);
     }
@@ -1420,20 +1419,12 @@
       {/if}
 
       {#if showCatalog}
-        {#await artistProfile then profile}
-          {#if profile?.discogsId}
-            {#key profile.discogsId}<DiscogsEditions kind="artist" id={profile.discogsId} />{/key}
-            <details>
-              <summary>Deezer discography</summary><ArtistDiscographyV2
-                state={artistPage}
-                hrefFor={releaseHref}
-                {compact}
-              />
-            </details>
-          {:else}
-            <ArtistDiscographyV2 state={artistPage} hrefFor={releaseHref} {compact} />
-          {/if}
-        {/await}
+        <ArtistCatalogV2
+          profile={artistProfile}
+          state={artistPage}
+          hrefFor={releaseHref}
+          {compact}
+        />
       {/if}
 
       <!-- An artist you follow but own nothing of has only the catalog to show; no empty grid. -->

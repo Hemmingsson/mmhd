@@ -86,7 +86,7 @@ export class ArtistPageState {
     if (!artist) return;
     try {
       await chooseArtistCatalog(artist, deezerArtistId);
-      await this.load(artist);
+      if (this.artist === artist) await this.load(artist);
     } catch (err) {
       toast.error(messageOf(err, 'Could not save that choice.'));
     }
