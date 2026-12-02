@@ -5,6 +5,7 @@
   import CatalogImageGallery from '#lib/catalog/components/CatalogImageGallery.svelte';
   import CatalogOwnedBadge from '#lib/catalog/components/CatalogOwnedBadge.svelte';
   import CatalogReleaseCard from '#lib/catalog/components/CatalogReleaseCard.svelte';
+  import { catalogDiscographyListKey } from '#lib/catalog/discography-list-key.ts';
   import type { CatalogArtistDetailDto, CatalogDiscographyItemDto } from '#lib/catalog/types.ts';
   import { Button } from '#lib/components/ui/button/index.ts';
   import { ScrollArea } from '#lib/components/ui/scroll-area/index.ts';
@@ -190,7 +191,7 @@
             </div>
           {/if}
           <ul class="flex flex-col">
-            {#each shownOf(detail) as item (item.kind + ':' + (item.releaseId ?? item.masterId ?? item.discogsId))}
+            {#each shownOf(detail) as item (catalogDiscographyListKey(item))}
               <li>
                 <CatalogReleaseCard {item} href={hrefFor(item)} />
               </li>

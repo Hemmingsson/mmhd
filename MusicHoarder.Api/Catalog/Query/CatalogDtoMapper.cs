@@ -148,6 +148,7 @@ internal static class CatalogDtoMapper
         var title = release?.Title ?? master?.Title ?? "";
         var artist = release?.ArtistDisplay ?? master?.ArtistDisplay;
         var year = release?.Year ?? master?.Year;
+        var role = NullIfEmpty(entry.Role);
         return new CatalogDiscographyItemDto(
             kind,
             entry.MasterId ?? master?.Id,
@@ -156,12 +157,13 @@ internal static class CatalogDtoMapper
             title,
             artist,
             year,
-            NullIfEmpty(entry.Role),
+            role,
             release?.FormatSummary,
             release?.LabelSummary,
             NullIfEmpty(entry.CatalogNumber) ?? release?.CatalogNumberSummary,
             thumbnailUrl,
-            owned);
+            owned,
+            ListKey: CatalogDiscographyListKeys.Format(kind, entry.ItemDiscogsId, role));
     }
 
     public static IReadOnlyList<string> ParseDescriptions(string? json)

@@ -93,6 +93,7 @@ public sealed class CatalogQueryService(MusicHoarderDbContext db) : ICatalogQuer
             .Where(e => e.OwnerKind == CatalogDiscographyOwner.Artist && e.OwnerId == id)
             .OrderBy(e => e.Master != null ? e.Master.Year : e.Release != null ? e.Release.Year : int.MaxValue)
             .ThenBy(e => e.Sequence)
+            .ThenBy(e => e.Id)
             .ToListAsync(ct);
 
         var discographyTotal = await db.CatalogDiscographyEntries.AsNoTracking()
@@ -127,7 +128,7 @@ public sealed class CatalogQueryService(MusicHoarderDbContext db) : ICatalogQuer
                     ? masterThumbs.GetValueOrDefault(mid) ?? e.Master?.Thumb
                     : null;
             return CatalogDtoMapper.MapDiscographyItem(e, e.Master, e.Release, owned, thumb);
-        }).ToList();
+        }).OrderByDescending(item => item.Owned).ToList();
 
         var topStyles = await db.CatalogReleaseStyles.AsNoTracking()
             .Where(rs => db.CatalogCredits.Any(c =>

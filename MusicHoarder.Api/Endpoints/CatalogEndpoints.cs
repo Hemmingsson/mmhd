@@ -120,9 +120,11 @@ public static class CatalogEndpoints
         {
             var master = e.Type == "master";
             var edition = master ? e.MainRelease : e.Id;
-            return new CatalogDiscographyItemDto(master ? "master" : "release", master ? masters.GetValueOrDefault(e.Id) : null,
+            var kind = master ? "master" : "release";
+            return new CatalogDiscographyItemDto(kind, master ? masters.GetValueOrDefault(e.Id) : null,
                 local.GetValueOrDefault(edition ?? 0), e.Id, e.Title ?? "Untitled", e.Artist, e.Year, e.Role, e.Format,
-                e.Label, null, e.Thumb, (edition.HasValue && editionsOwned.Contains(edition)) || (master && mastersOwned.Contains(e.Id)), edition);
+                e.Label, null, e.Thumb, (edition.HasValue && editionsOwned.Contains(edition)) || (master && mastersOwned.Contains(e.Id)), edition,
+                ListKey: CatalogDiscographyListKeys.Format(kind, e.Id, e.Role));
         }).ToArray();
         return Results.Ok(new DiscogsPage<CatalogDiscographyItemDto>(result.Pagination, items));
     }
@@ -147,7 +149,8 @@ public static class CatalogEndpoints
                 && ids.Contains(s.DiscogsReleaseId.Value)).Select(s => s.DiscogsReleaseId!.Value).Distinct().ToListAsync(ct)).ToHashSet();
         var items = result.Items.Select(e => new CatalogDiscographyItemDto("release", null,
             local.GetValueOrDefault(e.Id), e.Id, e.Title ?? "Untitled", e.Artist, e.Year, null,
-            e.Format, null, e.Catno, e.Thumb, owned.Contains(e.Id)));
+            e.Format, null, e.Catno, e.Thumb, owned.Contains(e.Id),
+            ListKey: CatalogDiscographyListKeys.Format("release", e.Id, null)));
         return Results.Ok(new DiscogsPage<CatalogDiscographyItemDto>(result.Pagination, items.ToArray()));
     }
 
