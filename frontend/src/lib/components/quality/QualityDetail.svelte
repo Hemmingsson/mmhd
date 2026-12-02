@@ -117,6 +117,8 @@
       ? {
           title: detail.current.title ?? '',
           artist: detail.current.artist ?? '',
+          label: detail.current.label ?? '',
+          catalogNumber: detail.current.catalogNumber ?? '',
           albumArtist: detail.current.albumArtist ?? '',
           album: detail.current.album ?? '',
           year: detail.current.year != null ? String(detail.current.year) : '',

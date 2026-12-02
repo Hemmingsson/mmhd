@@ -211,6 +211,15 @@ export type CatalogReleaseCardDto = {
 };
 
 export type CatalogReleaseDetailDto = {
+  classifications?: {
+    original: string;
+    source: string;
+    field: string;
+    kind: string;
+    canonical: string | null;
+    genreId: number | null;
+  }[];
+  personalTags?: string[] | null;
   id: number;
   discogsId: number;
   title: string;

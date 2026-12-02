@@ -1,10 +1,11 @@
 <script lang="ts" generics="T extends Tile">
-  import type { Snippet } from 'svelte';
+  import { untrack, type Snippet } from 'svelte';
   import { Users } from '@lucide/svelte';
   import { EmptyState } from '#lib/components/ui/empty-state/index.ts';
   import Cover from '#lib/components/file-browser/Cover.svelte';
   import { Skeleton } from '#lib/components/ui/skeleton/index.ts';
   import { IsMobile } from '#lib/hooks/is-mobile.svelte.ts';
+  import { carryBuiltTiles, watchNearViewport } from '#lib/viewport-fill.ts';
   import { cn } from '#lib/utils.ts';
   import { getArtistImageUrl, type GroupSummary } from '#lib/api-client.ts';
 
@@ -76,12 +77,43 @@
   });
 
   // ── phone: sections + index ────────────────────────────────────────────────
-  const sections = $derived(
-    INDEX.map((l) => ({
-      letter: l,
-      groups: groups.filter((g) => firstLetter(g.label) === l)
-    })).filter((s) => s.groups.length > 0)
+  const sections = $derived.by(() => {
+    let offset = 0;
+    return INDEX.map((l) => {
+      const members = groups.filter((g) => firstLetter(g.label) === l);
+      const section = { letter: l, groups: members, offset };
+      offset += members.length;
+      return section;
+    }).filter((s) => s.groups.length > 0);
+  });
+
+  // Keep every name and link in the DOM for search, keyboard navigation and scroll restoration.
+  // Only mount the expensive Cover components for the first screen, then near the viewport.
+  const FIRST_FILL = 36;
+  const visibleGroups = $derived(compact ? sections.flatMap((s) => s.groups) : filtered);
+  let gridEl = $state<HTMLElement | null>(null);
+  let builtKeys = $state.raw<ReadonlySet<string>>(
+    carryBuiltTiles(
+      new Set(),
+      untrack(() => visibleGroups),
+      FIRST_FILL
+    )
   );
+  $effect(() => {
+    const grid = gridEl;
+    const list = visibleGroups;
+    untrack(() => (builtKeys = carryBuiltTiles(builtKeys, list, FIRST_FILL)));
+    if (!grid) return;
+    const watcher = watchNearViewport(grid, {
+      attribute: 'data-artist-key',
+      onnear: (keys) =>
+        untrack(() => {
+          const fresh = keys.filter((key) => !builtKeys.has(key));
+          if (fresh.length > 0) builtKeys = new Set([...builtKeys, ...fresh]);
+        })
+    });
+    return () => watcher.destroy();
+  });
   const showIndex = $derived(compact && groups.length >= PHONE_INDEX_THRESHOLD);
 
   const sectionEls: Record<string, HTMLElement | undefined> = {};
@@ -148,7 +180,7 @@
   {:else if groups.length === 0}
     {@render emptyList()}
   {:else}
-    <div class={cn(showIndex && 'pr-7')}>
+    <div bind:this={gridEl} class={cn(showIndex && 'pr-7')}>
       {#each sections as section (section.letter)}
         <section
           bind:this={() => sectionEls[section.letter], (el) => (sectionEls[section.letter] = el)}
@@ -164,11 +196,15 @@
           </h2>
           <ul>
             {#each section.groups as group, gi (group.key)}
-              <!-- Every row is rendered (there is no virtual window here), so rows off screen skip
-                   layout and paint: with "Show featured artists" a large library lists thousands. -->
-              <li class="[contain-intrinsic-size:auto_56px] [content-visibility:auto]">
+              {@const position = section.offset + gi}
+              <li
+                class={position >= FIRST_FILL
+                  ? '[contain-intrinsic-size:auto_56px] [content-visibility:auto]'
+                  : undefined}
+              >
                 <a
                   href={hrefFor(group)}
+                  data-artist-key={group.key}
                   class={cn(
                     'focus-visible:ring-ring active:bg-accent relative flex min-h-14 items-center gap-3 px-4 py-1.5 transition-colors duration-100 focus-visible:ring-2 focus-visible:outline-hidden focus-visible:ring-inset',
                     // Inset hairline from the name (16 + 44 portrait + 12), none after a section's last.
@@ -176,17 +212,21 @@
                       "after:bg-separator after:absolute after:right-0 after:bottom-0 after:left-[72px] after:h-(--hairline) after:content-['']"
                   )}
                 >
-                  <Cover
-                    artist={group.coverArtist}
-                    title={group.coverTitle}
-                    coverUrl={portrait(group.label) ?? group.coverUrl}
-                    fallbackUrl={group.coverUrl}
-                    size={44}
-                    corner={22}
-                    caption={false}
-                    dprCap={3}
-                    class="shrink-0"
-                  />
+                  {#if position < FIRST_FILL || builtKeys.has(group.key)}
+                    <Cover
+                      artist={group.coverArtist}
+                      title={group.coverTitle}
+                      coverUrl={portrait(group.label) ?? group.coverUrl}
+                      fallbackUrl={group.coverUrl}
+                      size={44}
+                      corner={22}
+                      caption={false}
+                      dprCap={3}
+                      class="shrink-0"
+                    />
+                  {:else}
+                    <div class="bg-muted size-11 shrink-0 rounded-full" aria-hidden="true"></div>
+                  {/if}
                   <span class="flex min-w-0 flex-1 flex-col">
                     <span class="text-body truncate">{group.label}</span>
                     <span class="text-subheadline text-muted-foreground truncate tabular-nums">
@@ -296,24 +336,35 @@
       action={{ label: 'Show all letters', onclick: () => (letter = 'all') }}
     />
   {:else}
-    <div class="grid grid-cols-4 gap-x-4 gap-y-6 md:grid-cols-5 lg:grid-cols-6 xl:grid-cols-7">
-      {#each filtered as group (group.key)}
+    <div
+      bind:this={gridEl}
+      class="grid grid-cols-4 gap-x-4 gap-y-6 md:grid-cols-5 lg:grid-cols-6 xl:grid-cols-7"
+    >
+      {#each filtered as group, gi (group.key)}
         <a
           href={hrefFor(group)}
-          class="group focus-visible:ring-ring flex flex-col items-center gap-2 rounded-lg p-1 transition-transform [contain-intrinsic-size:auto_11rem] [content-visibility:auto] hover:-translate-y-0.5 focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:outline-hidden"
+          data-artist-key={group.key}
+          class={cn(
+            'group focus-visible:ring-ring flex flex-col items-center gap-2 rounded-lg p-1 transition-transform hover:-translate-y-0.5 focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:outline-hidden',
+            gi >= FIRST_FILL && '[contain-intrinsic-size:auto_11rem] [content-visibility:auto]'
+          )}
           aria-label={`Browse ${group.label}`}
         >
-          <Cover
-            artist={group.coverArtist}
-            title={group.coverTitle}
-            coverUrl={portrait(group.label) ?? group.coverUrl}
-            fallbackUrl={group.coverUrl}
-            size={160}
-            corner={80}
-            caption={false}
-            interactive
-            class="aspect-square !h-auto !w-full !rounded-full shadow-[0_2px_10px_rgba(0,0,0,0.12)] hover:shadow-[0_8px_24px_rgba(0,0,0,0.18)] dark:shadow-[0_4px_14px_rgba(0,0,0,0.5)] dark:hover:shadow-[0_10px_28px_rgba(0,0,0,0.6)]"
-          />
+          {#if gi < FIRST_FILL || builtKeys.has(group.key)}
+            <Cover
+              artist={group.coverArtist}
+              title={group.coverTitle}
+              coverUrl={portrait(group.label) ?? group.coverUrl}
+              fallbackUrl={group.coverUrl}
+              size={160}
+              corner={80}
+              caption={false}
+              interactive
+              class="aspect-square !h-auto !w-full !rounded-full shadow-[0_2px_10px_rgba(0,0,0,0.12)] hover:shadow-[0_8px_24px_rgba(0,0,0,0.18)] dark:shadow-[0_4px_14px_rgba(0,0,0,0.5)] dark:hover:shadow-[0_10px_28px_rgba(0,0,0,0.6)]"
+            />
+          {:else}
+            <div class="bg-muted aspect-square w-full rounded-full" aria-hidden="true"></div>
+          {/if}
           <div class="w-full min-w-0 px-0.5 text-center">
             <p class="truncate text-[12.5px] font-medium">{group.label}</p>
             <!-- No `truncate` here on purpose (vis-10): the album count alone reads as the whole

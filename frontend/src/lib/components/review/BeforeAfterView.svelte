@@ -4,11 +4,12 @@
   import { Input } from '#lib/components/ui/input/index.ts';
   import * as Table from '#lib/components/ui/table/index.js';
   import * as GroupedList from '#lib/components/ui/grouped-list/index.ts';
-  import type { BeforeAfterRow, EditableFieldKey } from '#lib/review-helpers.ts';
+  import type { BeforeAfterRow, EditableFieldKey, extraReviewFields } from '#lib/review-helpers.ts';
   import { cn } from '#lib/utils.ts';
 
   type Props = {
     rows: BeforeAfterRow[];
+    extraFields?: ReturnType<typeof extraReviewFields>;
     /** Current FINAL value per field (edited state lives in the page). */
     values: Record<string, string>;
     readonly?: boolean;
@@ -34,6 +35,7 @@
 
   const {
     rows,
+    extraFields = [],
     values,
     readonly = false,
     fromFolder,
@@ -212,6 +214,23 @@
               </Table.Cell>
             </Table.Row>
           {/each}
+          {#each extraFields as field (field.key)}
+            <Table.Row>
+              <Table.Cell class="px-4 py-2.5 font-medium whitespace-normal"
+                >{field.label}</Table.Cell
+              >
+              <Table.Cell class="px-4 py-2.5 break-words whitespace-normal"
+                >{field.embedded || '—'}</Table.Cell
+              >
+              <Table.Cell class="px-4 py-2.5 break-words whitespace-normal"
+                >{field.final || '—'}
+                {#if field.suggestion}<div class="text-muted-foreground text-xs">
+                    Suggested: {field.suggestion}
+                  </div>{/if}
+              </Table.Cell>
+              <Table.Cell class="px-4 py-2.5 text-right">{field.source || '—'}</Table.Cell>
+            </Table.Row>
+          {/each}
         </Table.Body>
       </Table.Root>
     </div>
@@ -223,7 +242,6 @@
       class={cn(!inset && 'mx-0')}
       contentClass={cellClass}
       header={readonly ? 'Tags' : 'Tags to write'}
-      footer={readonly ? undefined : 'Each field starts from the picked candidate.'}
     >
       {#each rows as row, i (row.key)}
         <div
@@ -286,6 +304,21 @@
               </span>
             {/if}
           </div>
+        </div>
+      {/each}
+      {#each extraFields as field (field.key)}
+        <div class="border-separator border-t px-4 py-2.5">
+          <div class="text-footnote text-muted-foreground">{field.label}</div>
+          <div class="text-body break-words">{field.final || '—'}</div>
+          {#if field.embedded}<div class="text-footnote text-muted-foreground">
+              Embedded: {field.embedded}
+            </div>{/if}
+          {#if field.suggestion}<div class="text-footnote text-muted-foreground">
+              Suggested: {field.suggestion}
+            </div>{/if}
+          {#if field.source}<div class="text-footnote text-muted-foreground">
+              {field.source}
+            </div>{/if}
         </div>
       {/each}
     </GroupedList.Section>

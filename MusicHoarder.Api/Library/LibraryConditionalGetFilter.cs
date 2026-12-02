@@ -27,6 +27,10 @@ public sealed class LibraryConditionalGetFilter : IEndpointFilter
     {
         var http = context.HttpContext;
 
+        // Backfill can change the opt-in album projection without touching the song stamp.
+        if (bool.TryParse(http.Request.Query["ownerIdentities"], out var linked) && linked)
+            return await next(context);
+
         // Read BEFORE the handler runs its own queries, never after. A write that lands in between
         // then leaves the client with a tag older than the rows it was sent, which costs it one
         // download it did not need. The other order would hand out a tag newer than the rows, and

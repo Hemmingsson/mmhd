@@ -108,6 +108,7 @@ let hasLoaded = false;
 let loadedAt = 0;
 /** Loads in flight, silent ones included, so a page opening mid-load does not start another. */
 let loadsInFlight = 0;
+let loadGeneration = 0;
 
 /**
  * How long a loaded library is trusted when a page opens. Opening the Overview, Tracks or an album
@@ -128,33 +129,35 @@ function appliesTo<T>(answer: Revalidated<T>, held: string | null): boolean {
   return !answer.notModified || answer.etag === held;
 }
 
+/** Publish songs independently: Artists and Tracks do not need the grouped album response. */
+async function loadSongRows(etag: string | null, generation: number) {
+  const loaded = await fetchSongsIfChanged(etag);
+  if (generation === loadGeneration && !loaded.notModified) {
+    songs = loaded.data;
+    songsEtag = loaded.etag;
+    forgetPlays();
+    grantors = currentGrantors();
+  }
+  return loaded;
+}
+
 async function loadSongs(opts?: { silent?: boolean }): Promise<void> {
+  const generation = ++loadGeneration;
   loadsInFlight += 1;
   try {
     if (!opts?.silent) isLoading = true;
-    // Both in one round trip. They are two views of the same library, so fetching them together
-    // keeps the album cards from describing a song list that has already moved on.
     let [loaded, grouped] = await Promise.all([
-      fetchSongsIfChanged(songsEtag),
+      loadSongRows(songsEtag, generation),
       fetchAlbumsIfChanged({}, albumsEtag)
     ]);
-    // An "unchanged" that no longer applies is answered by asking for the lists themselves, which
-    // can only come back as rows — so nothing below can mark the library loaded without any. No
-    // await separates this check from the assignments, so it cannot go stale in between.
+    if (generation !== loadGeneration) return;
+    // A like can invalidate the validator while its 304 is on the way. Ask outright again.
     while (!appliesTo(loaded, songsEtag) || !appliesTo(grouped, albumsEtag)) {
       [loaded, grouped] = await Promise.all([
-        fetchSongsIfChanged(null),
+        loadSongRows(null, generation),
         fetchAlbumsIfChanged({}, null)
       ]);
-    }
-    // "Unchanged" leaves the array alone on purpose: replacing it, even with equal rows, would
-    // recompute every view derived from it and re-render every row on screen.
-    if (!loaded.notModified) {
-      songs = loaded.data;
-      songsEtag = loaded.etag;
-      forgetPlays(); // the server's counts are the truth again
-      // Read AFTER the await: the fetch populates the api-client's copy as it resolves.
-      grantors = currentGrantors();
+      if (generation !== loadGeneration) return;
     }
     if (!grouped.notModified) {
       albumDtos = grouped.data;
@@ -165,10 +168,11 @@ async function loadSongs(opts?: { silent?: boolean }): Promise<void> {
     loadedAt = Date.now();
     error = null;
   } catch (err) {
-    error = err instanceof Error ? err.message : 'Failed to load library';
+    if (generation === loadGeneration)
+      error = err instanceof Error ? err.message : 'Failed to load library';
   } finally {
     loadsInFlight -= 1;
-    if (!opts?.silent) isLoading = false;
+    if (generation === loadGeneration) isLoading = false;
   }
 }
 
@@ -408,6 +412,7 @@ function playStatsOf(song: Pick<ApiSong, 'id' | 'playCount' | 'lastPlayedAtUtc'>
  * songs/albums until a refetch lands. Call on sign-out (see `signOutAndReset`).
  */
 function reset(): void {
+  loadGeneration += 1;
   songs = [];
   forgetPlays();
   lastBuilt = -1;

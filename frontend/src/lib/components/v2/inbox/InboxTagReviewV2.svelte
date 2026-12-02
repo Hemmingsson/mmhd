@@ -28,17 +28,20 @@
     reasonFor,
     candidatesFromDetail,
     buildDestinationPath,
-    bestGuess,
+    extraReviewFields,
     bannerFor,
     originalInfo,
     beforeAfterRows,
-    EDITABLE_FIELDS,
+    RELEASE_FIELDS,
+    releaseSuggestions,
+    reviewOverrides,
+    type ReleaseField,
     type ReviewCandidate,
     type EditableFieldKey
   } from '#lib/review-helpers.ts';
   import { formatFileSize } from '#lib/formatters.ts';
   import Cover from '#lib/components/file-browser/Cover.svelte';
-  import CandidateGrid from '#lib/components/review/CandidateGrid.svelte';
+  import CandidateTable from '#lib/components/review/CandidateTable.svelte';
   import BeforeAfterView from '#lib/components/review/BeforeAfterView.svelte';
   import PageToolbarV2 from '#lib/components/v2/PageToolbarV2.svelte';
   import { Button } from '#lib/components/ui/button/index.ts';
@@ -50,6 +53,7 @@
   import { toast } from 'svelte-sonner';
   import { cn } from '#lib/utils.ts';
   import { TAG_REVIEW_DECIDED, type TagReviewDecidedDetail } from '#lib/webmcp/events.ts';
+  import AlbumMatchSheet from './AlbumMatchSheet.svelte';
   import InboxDecisionBar from './InboxDecisionBar.svelte';
   import InboxQueueRow from './InboxQueueRow.svelte';
   import InboxQueueStates from './InboxQueueStates.svelte';
@@ -84,6 +88,7 @@
 
   let tracks = $state<ReviewQueueSong[]>([]);
   let editedMetadata = $state<Record<number, MetadataEdits>>({});
+  let releaseSources = $state<Record<number, Partial<Record<ReleaseField, string>>>>({});
   let pickedKey = $state<Record<number, string>>({});
   let decisions = $state<Record<number, Decision>>({});
   let details = $state<Record<number, EnrichmentDetail>>({});
@@ -126,7 +131,13 @@
 
   // Render-only grouping of the flat queue by album (artist + album), biggest group
   // first so the largest batches surface at the top. Pure $derived — writes no state.
-  type AlbumGroup = { key: string; album: string; artist: string; items: ApiSong[] };
+  type AlbumGroup = { key: string; album: string; artist: string; items: ReviewQueueSong[] };
+  let reviewAlbum = $state<{
+    album: string;
+    artist: string;
+    trackSearch: string;
+    songIds: number[];
+  } | null>(null);
   const grouped = $derived.by<AlbumGroup[]>(() => {
     const map = new Map<string, AlbumGroup>();
     for (const t of tracks) {
@@ -160,6 +171,21 @@
   const selectedId = $derived(selection.selectedId);
   const position = $derived(selection.position);
   const selectedTrack = $derived(tracks.find((t) => t.id === selectedId) ?? null);
+  const selectedAlbum = $derived(
+    grouped.find((group) => group.items.some((track) => track.id === selectedId))
+  );
+
+  function openAlbumReview(group: AlbumGroup) {
+    const track = group.items.find((item) => item.id === selectedId) ?? group.items[0];
+    reviewAlbum = {
+      album: group.album,
+      artist: group.artist,
+      trackSearch: [track.originalArtist ?? track.artist, track.originalTitle ?? track.title]
+        .filter(Boolean)
+        .join(' '),
+      songIds: group.items.map((item) => item.id)
+    };
+  }
   const selectedDetail = $derived(selectedTrack ? (details[selectedTrack.id] ?? null) : null);
   const candidates = $derived(candidatesFromDetail(selectedDetail));
   const compactDetail = $derived(compact && selectedTrack != null);
@@ -170,6 +196,7 @@
       error = null;
       tracks = await fetchReviewQueue('needsreview');
       editedMetadata = {};
+      releaseSources = {};
       pickedKey = {};
       decisions = {};
       details = {};
@@ -209,6 +236,8 @@
   ): MetadataEdits {
     const cur = detail?.current;
     return {
+      label: top?.fields.label ?? cur?.label ?? '',
+      catalogNumber: top?.fields.catalogNumber ?? cur?.catalogNumber ?? '',
       title: top?.title ?? cur?.title ?? track.title ?? '',
       artist: top?.artist ?? cur?.artist ?? track.artist ?? '',
       album: top?.album ?? cur?.album ?? track.album ?? '',
@@ -231,13 +260,18 @@
     try {
       const detail = await fetchEnrichmentDetail(id);
       details = { ...details, [id]: detail };
-      if (!editedMetadata[id]) {
-        const cands = candidatesFromDetail(detail);
-        const track = tracks.find((t) => t.id === id);
-        if (track)
-          editedMetadata = { ...editedMetadata, [id]: seedFields(track, cands[0], detail) };
-        if (cands[0]) pickedKey = { ...pickedKey, [id]: cands[0].key };
+      const track = tracks.find((t) => t.id === id);
+      if (!track) return;
+      const [top] = candidatesFromDetail(detail);
+      const seed = seedFields(track, top, detail);
+      const prior = editedMetadata[id];
+      if (top) {
+        pickedKey = { ...pickedKey, [id]: top.key };
+        for (const key of RELEASE_FIELDS) {
+          if (top.fields[key] && prior?.[key] === undefined) setReleaseSource(id, key, top.source);
+        }
       }
+      editedMetadata = { ...editedMetadata, [id]: { ...seed, ...prior } };
     } catch {
       // detail is optional — the form still works from embedded tags
     } finally {
@@ -257,10 +291,25 @@
     });
   });
 
+  function pickEmbedded() {
+    if (!selectedTrack || !selectedDetail?.source) return;
+    const id = selectedTrack.id;
+    pickedKey = { ...pickedKey, [id]: 'embedded' };
+    editedMetadata = {
+      ...editedMetadata,
+      [id]: Object.fromEntries(
+        beforeAfterRows(selectedDetail).map((row) => [row.key, row.embedded])
+      )
+    };
+    for (const key of RELEASE_FIELDS) setReleaseSource(id, key, 'Embedded tags');
+  }
+
   function pickCandidate(c: ReviewCandidate) {
     const id = selectedTrack?.id;
     if (id == null) return;
     pickedKey = { ...pickedKey, [id]: c.key };
+    for (const key of RELEASE_FIELDS)
+      setReleaseSource(id, key, c.fields[key] ? c.source : undefined);
     editedMetadata = {
       ...editedMetadata,
       [id]: {
@@ -268,29 +317,49 @@
         title: c.fields.title,
         artist: c.fields.artist,
         album: c.fields.album,
-        year: c.fields.year
+        year: c.fields.year,
+        label: c.fields.label ?? details[id]?.current.label ?? '',
+        catalogNumber: c.fields.catalogNumber ?? details[id]?.current.catalogNumber ?? ''
       }
     };
   }
 
-  function setField(key: EditableFieldKey, value: string) {
+  function setReleaseSource(id: number, key: ReleaseField, source: string | undefined) {
+    releaseSources = { ...releaseSources, [id]: { ...releaseSources[id], [key]: source } };
+  }
+
+  function setField(key: EditableFieldKey, value: string, source = 'Manual') {
     const id = selectedTrack?.id;
     if (id == null) return;
+    if (key === 'label' || key === 'catalogNumber') setReleaseSource(id, key, source);
     editedMetadata = { ...editedMetadata, [id]: { ...editedMetadata[id], [key]: value } };
   }
 
   function copyEmbedded(key: EditableFieldKey, embedded: string) {
-    setField(key, embedded);
+    setField(key, embedded, 'Embedded tags');
   }
 
   const finalValues = $derived<Record<string, string>>(
     selectedTrack ? { ...(editedMetadata[selectedTrack.id] ?? {}) } : {}
   );
-  const beforeRows = $derived(beforeAfterRows(selectedDetail));
+  const beforeRows = $derived(
+    beforeAfterRows(selectedDetail).map((row) => {
+      if (row.key !== 'label' && row.key !== 'catalogNumber') return row;
+      const source = selectedId != null ? releaseSources[selectedId]?.[row.key] : null;
+      return source
+        ? { ...row, sourceLabel: source, sourcePct: null, sourceColor: 'currentColor' }
+        : row;
+    })
+  );
+  const suggestions = $derived(releaseSuggestions(selectedDetail));
   const banner = $derived(selectedTrack ? bannerFor(selectedTrack, selectedDetail) : null);
   const original = $derived(selectedTrack ? originalInfo(selectedTrack, selectedDetail) : null);
-  const guess = $derived(
-    selectedTrack ? bestGuess(selectedTrack, candidates, selectedDetail) : null
+  const extraFields = $derived(
+    extraReviewFields(
+      selectedDetail,
+      selectedTrack ? pickedKey[selectedTrack.id] : undefined,
+      candidates
+    )
   );
 
   const destinationPath = $derived(
@@ -324,22 +393,6 @@
     return { title: o.title, subtitle, titleFromFilename: o.titleFromFilename };
   }
 
-  function buildOverrides(id: number) {
-    const edits = editedMetadata[id] ?? {};
-    const out: Record<string, string | number> = {};
-    for (const f of EDITABLE_FIELDS) {
-      const v = edits[f.key];
-      if (v == null || v === '') continue;
-      if (f.key === 'year' || f.key === 'trackNumber') {
-        const n = parseInt(v, 10);
-        if (Number.isFinite(n)) out[f.key] = n;
-      } else {
-        out[f.key] = v;
-      }
-    }
-    return out;
-  }
-
   // After a decision the queue moves on to the next undecided track after this one (a replace,
   // so Back still returns to the list). With none left, a phone goes back to the list and a
   // desktop shows the first remaining row.
@@ -355,7 +408,15 @@
     try {
       actionLoading = true;
       error = null;
-      await submitManualReview(track.id, { decision: 'approve', ...buildOverrides(track.id) });
+      const useEmbedded = pickedKey[track.id] === 'embedded';
+      await submitManualReview(track.id, {
+        useEmbedded,
+        decision: 'approve',
+        ...reviewOverrides(
+          editedMetadata[track.id] ?? {},
+          (useEmbedded ? details[track.id]?.source : details[track.id]?.current) ?? undefined
+        )
+      });
       decisions = { ...decisions, [track.id]: 'accept' };
       advanceAfter(track.id, true);
       tracks = tracks.filter((t) => t.id !== track.id);
@@ -536,9 +597,41 @@
 
 <!-- ── Pieces shared by both widths ───────────────────────────────────────────────── -->
 
+{#snippet releaseEvidence()}
+  {#if suggestions.length}
+    <fieldset class="flex flex-col items-start gap-1.5">
+      <legend class="text-footnote mb-1 font-semibold">Suggested release tags</legend>
+      {#each suggestions as item (JSON.stringify([item.source, item.label, item.catalogNumber]))}
+        <button
+          type="button"
+          class="text-primary hover:bg-muted rounded-md px-2 py-1.5 text-left text-sm focus-visible:outline-2"
+          onclick={() => {
+            for (const key of RELEASE_FIELDS) if (item[key]) setField(key, item[key], item.source);
+          }}
+        >
+          Use {[item.label, item.catalogNumber].filter(Boolean).join(' · ')}
+          <span class="text-muted-foreground">({item.source})</span>
+        </button>
+      {/each}
+    </fieldset>
+  {/if}
+{/snippet}
+
 {#snippet statusDot(tone: 'warn' | 'info' | 'err' | 'ok')}
   <span class={cn('size-2 shrink-0 rounded-full md:size-1.5', STATUS_DOT[tone])} aria-hidden="true"
   ></span>
+{/snippet}
+
+{#snippet reviewAlbumButton(group: AlbumGroup)}
+  <Button
+    variant="outline"
+    disabled={actionLoading}
+    onclick={() => openAlbumReview(group)}
+    aria-label={`Review album ${group.album}, ${group.items.length} tracks in review`}
+    class="max-md:h-11 max-md:rounded-full"
+  >
+    Review album ({group.items.length})
+  </Button>
 {/snippet}
 
 {#snippet queueList()}
@@ -555,6 +648,14 @@
           <span class="font-semibold">{group.album}</span>
           <span class="text-muted-foreground"> · {group.artist}</span>
         </div>
+        <button
+          type="button"
+          class="text-primary shrink-0 rounded px-1 py-1 font-semibold"
+          aria-label={'Match album ' + group.album}
+          onclick={() => openAlbumReview(group)}
+        >
+          Match album…
+        </button>
         <span class="text-muted-foreground shrink-0 tabular-nums">{group.items.length}</span>
       </div>
       <div>
@@ -687,7 +788,7 @@
 {/snippet}
 
 {#if compact}
-  {#if compactDetail && selectedTrack && banner && original && guess}
+  {#if compactDetail && selectedTrack && banner && original}
     <!-- ── Phone: the pushed detail, a grouped form ──────────────────────────────── -->
     <div class="bg-background-grouped flex min-h-0 flex-1 flex-col">
       <ScrollArea
@@ -742,13 +843,6 @@
               <!-- The status explanation is a hover title on desktop; a finger never hovers,
                      so here it is simply said. -->
               <p>{banner.body}</p>
-              {#if guess.title && guess.title !== original.title}
-                <p class="mt-1">
-                  Best guess: <span class="text-foreground">{guess.title}</span>{guess.subtitle
-                    ? ' · ' + guess.subtitle
-                    : ''}
-                </p>
-              {/if}
               <p class="mt-1 font-mono break-all">{original.fileName}</p>
             {/snippet}
           </GroupedList.Section>
@@ -759,19 +853,23 @@
 
           <GroupedList.Section
             header="Candidates"
-            footer="Pick a provider’s answer, or edit the tags below."
+            footer="Choose the embedded tags or a provider’s answer."
           >
-            <CandidateGrid
-              layout="rows"
+            <CandidateTable
               {candidates}
+              embedded={selectedDetail?.source}
+              embeddedCover={`/api/mh/songs/${selectedTrack.id}/review-cover/embedded`}
               pickedKey={pickedKey[selectedTrack.id] ?? null}
               loading={detailLoading[selectedTrack.id]}
+              onpickEmbedded={pickEmbedded}
               onpick={pickCandidate}
             />
           </GroupedList.Section>
 
+          {#if suggestions.length}<div class="mx-4">{@render releaseEvidence()}</div>{/if}
           <BeforeAfterView
             rows={beforeRows}
+            {extraFields}
             values={finalValues}
             {fromFolder}
             fileName={selectedTrack.fileName}
@@ -805,6 +903,7 @@
           <SkipForward class="hidden size-5 in-data-tight:block" aria-hidden="true" />
           <span class="in-data-tight:sr-only">Skip</span>
         </Button>
+        {#if selectedAlbum}{@render reviewAlbumButton(selectedAlbum)}{/if}
         <Button
           class="text-headline ml-auto h-11 gap-1.5 rounded-full px-5 in-data-tight:min-w-0 in-data-tight:shrink"
           onclick={handleAccept}
@@ -871,7 +970,7 @@
           </ScrollArea>
         </aside>
 
-        {#if selectedTrack && banner && original && guess}
+        {#if selectedTrack && banner && original}
           <!-- The pane lays itself out by its own width (a container), not the window's: under
                36rem the header's buttons and the action bar wrap onto their own rows instead of
                being cut off by the pane's overflow. -->
@@ -913,13 +1012,6 @@
                 <div class="text-muted-foreground-dim truncate font-mono text-[11px]">
                   {original.fileName}
                 </div>
-                {#if guess.title && guess.title !== original.title}
-                  <div class="text-muted-foreground mt-1.5 truncate text-[12px]">
-                    Best guess: <span class="text-foreground">{guess.title}</span>{guess.subtitle
-                      ? ' · ' + guess.subtitle
-                      : ''}
-                  </div>
-                {/if}
               </div>
               <div class="flex w-full flex-wrap items-center gap-2 @min-[36rem]:w-auto">
                 <Button
@@ -951,13 +1043,16 @@
                 <div class="flex items-baseline gap-2">
                   <span class="text-foreground text-[13px] font-semibold">Candidates</span>
                   <span class="text-muted-foreground text-[11.5px]"
-                    >Pick a provider's answer, or override fields below.</span
+                    >Choose the embedded tags or a provider’s answer.</span
                   >
                 </div>
-                <CandidateGrid
+                <CandidateTable
                   {candidates}
+                  embedded={selectedDetail?.source}
+                  embeddedCover={`/api/mh/songs/${selectedTrack.id}/review-cover/embedded`}
                   pickedKey={pickedKey[selectedTrack.id] ?? null}
                   loading={detailLoading[selectedTrack.id]}
+                  onpickEmbedded={pickEmbedded}
                   onpick={pickCandidate}
                 />
 
@@ -969,8 +1064,10 @@
                 </div>
                 <!-- A narrow pane gets the grouped form; on this white pane its cells take the fill
                    the path cards use, or the group would not show. -->
+                {@render releaseEvidence()}
                 <BeforeAfterView
                   rows={beforeRows}
+                  {extraFields}
                   values={finalValues}
                   {fromFolder}
                   fileName={selectedTrack.fileName}
@@ -1019,6 +1116,7 @@
                 </Button>
                 <Button variant="outline" onclick={handleSkip} disabled={actionLoading}>Skip</Button
                 >
+                {#if selectedAlbum}{@render reviewAlbumButton(selectedAlbum)}{/if}
                 <Button onclick={handleAccept} disabled={actionLoading} class="gap-1.5">
                   {#if actionLoading}<Loader2 class="size-3.5 animate-spin" />{:else}<Check
                       class="size-3.5"
@@ -1033,6 +1131,22 @@
       </div>
     {/if}
   </div>
+{/if}
+
+{#if reviewAlbum}
+  <AlbumMatchSheet
+    {...reviewAlbum}
+    onclose={() => (reviewAlbum = null)}
+    onapproved={(ids) => {
+      const approved = new Set(ids);
+      if (selectedId != null && approved.has(selectedId)) {
+        selection.select(orderedIds.find((id) => !approved.has(id) && !decisions[id]) ?? null);
+      }
+      tracks = tracks.filter((t) => !approved.has(t.id));
+      reviewAlbum = null;
+      toast.success('Approved ' + ids.length + (ids.length === 1 ? ' track' : ' tracks'));
+    }}
+  />
 {/if}
 
 <!-- Bulk approve: a choice with consequences, so a sheet with the thresholds as rows (each with

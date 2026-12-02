@@ -38,6 +38,7 @@ public static class CatalogEndpoints
         group.MapGet("/masters/{id:int}", GetMaster);
         group.MapGet("/releases", ListReleases);
         group.MapGet("/releases/{id:int}", GetRelease);
+        group.MapPut("/releases/{id:int}/personal-tags", AddPersonalTag);
         group.MapGet("/tracks", ListTracks);
         group.MapGet("/styles", ListStyles);
         group.MapGet("/facets", GetFacets);
@@ -50,10 +51,25 @@ public static class CatalogEndpoints
         return app;
     }
 
-    private static async Task RefreshDetailAsync(Func<CancellationToken, Task> refresh, CancellationToken ct)
+    internal static async Task<IResult> AddPersonalTag(int id, [FromBody] string term,
+        ICurrentUserAccessor viewer, MusicHoarderDbContext db, CancellationToken ct)
+    {
+        if (viewer.UserId == Guid.Empty) return Results.Unauthorized();
+        if (string.IsNullOrWhiteSpace(term) || term.Trim().Length > 128) return Results.BadRequest();
+        if (!await db.CatalogReleases.AnyAsync(r => r.Id == id, ct)) return Results.NotFound();
+        await db.Database.ExecuteSqlAsync($"""
+            INSERT INTO "EditionPersonalTags" ("UserId", "ReleaseId", "Term")
+            VALUES ({viewer.UserId}, {id}, {term.Trim()}) ON CONFLICT DO NOTHING
+            """, ct);
+        return Results.NoContent();
+    }
+
+    private static readonly TimeSpan DetailTimeout = TimeSpan.FromSeconds(90);
+
+    private static async Task RefreshDetailAsync(Func<CancellationToken, Task> refresh, CancellationToken ct, TimeSpan? timeout = null)
     {
         using var budget = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        budget.CancelAfter(TimeSpan.FromSeconds(90));
+        budget.CancelAfter(timeout ?? DetailTimeout);
         try
         {
             await refresh(budget.Token);
@@ -226,11 +242,14 @@ public static class CatalogEndpoints
         [AsParameters] CatalogReleaseQuery query, ICatalogQueryService catalog, CancellationToken ct) =>
         Results.Ok(await catalog.ListReleasesAsync(query, ct));
 
-    internal static async Task<IResult> GetRelease(int id, ICatalogQueryService catalog, ICatalogFetcher fetcher, CancellationToken ct)
+    internal static Task<IResult> GetRelease(int id, ICatalogQueryService catalog, ICatalogFetcher fetcher, CancellationToken ct) =>
+        GetReleaseWithBudget(id, catalog, fetcher, ct, DetailTimeout);
+
+    internal static async Task<IResult> GetReleaseWithBudget(int id, ICatalogQueryService catalog, ICatalogFetcher fetcher, CancellationToken ct, TimeSpan timeout)
     {
         var dto = await catalog.GetReleaseAsync(id, ct);
         if (dto is null) return Results.NotFound();
-        await RefreshDetailAsync(token => fetcher.EnsureReleaseAsync(dto.DiscogsId, ct: token), ct);
+        await RefreshDetailAsync(token => fetcher.RefreshReleaseDetailAsync(dto.DiscogsId, token, ct), ct, timeout);
         return Results.Ok(await catalog.GetReleaseAsync(id, ct));
     }
 

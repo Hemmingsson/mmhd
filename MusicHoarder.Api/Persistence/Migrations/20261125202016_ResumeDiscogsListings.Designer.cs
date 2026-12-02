@@ -3229,6 +3229,9 @@ partial class _20261125202016_ResumeDiscogsListings
                 b.Property<string>("OriginalArtists")
                     .HasColumnType("text");
 
+                b.Property<string>("OriginalCatalogNumber")
+                    .HasColumnType("text");
+
                 b.Property<int?>("OriginalDiscNumber")
                     .HasColumnType("integer");
 
@@ -3236,6 +3239,9 @@ partial class _20261125202016_ResumeDiscogsListings
                     .HasColumnType("boolean");
 
                 b.Property<string>("OriginalIsrc")
+                    .HasColumnType("text");
+
+                b.Property<string>("OriginalLabel")
                     .HasColumnType("text");
 
                 b.Property<bool>("OriginalMetadataCaptured")

@@ -173,7 +173,7 @@ public sealed class AppleMusicCatalogService(
         if (string.IsNullOrWhiteSpace(collectionId)) return null;
         var opts = options.Value;
         var country = string.IsNullOrWhiteSpace(opts.AppleMusicCountry) ? "US" : opts.AppleMusicCountry.Trim();
-        var url = $"{LookupUrl}?id={Uri.EscapeDataString(collectionId)}&entity=song&country={Uri.EscapeDataString(country)}";
+        var url = $"{LookupUrl}?id={Uri.EscapeDataString(collectionId)}&entity=song&limit=200&country={Uri.EscapeDataString(country)}";
         var json = await FetchJsonAsync(url, ct);
         return json is null ? null : ParseAlbum(json);
     }
@@ -187,7 +187,7 @@ public sealed class AppleMusicCatalogService(
                 return null;
 
             string? id = null, name = null, artist = null, artwork = null;
-            int? year = null;
+            int? year = null, expectedTrackCount = null;
             var tracks = new List<AppleAlbumTrackItem>();
 
             foreach (var item in results.EnumerateArray())
@@ -197,6 +197,8 @@ public sealed class AppleMusicCatalogService(
 
                 if (wrapper == "collection")
                 {
+                    if (item.TryGetProperty("trackCount", out var size) && size.ValueKind == JsonValueKind.Number && size.TryGetInt32(out var count))
+                        expectedTrackCount = count;
                     if (item.TryGetProperty("collectionId", out var cid) && cid.ValueKind == JsonValueKind.Number) id = cid.GetInt64().ToString();
                     if (item.TryGetProperty("collectionName", out var cn) && cn.ValueKind == JsonValueKind.String) name = cn.GetString();
                     if (item.TryGetProperty("artistName", out var an) && an.ValueKind == JsonValueKind.String) artist = an.GetString();
@@ -215,7 +217,7 @@ public sealed class AppleMusicCatalogService(
                 }
             }
 
-            return id is null ? null : new AppleAlbumDetail(id, name, artist, year, artwork, tracks);
+            return id is null ? null : new AppleAlbumDetail(id, name, artist, year, artwork, tracks, expectedTrackCount);
         }
         catch (JsonException)
         {
@@ -355,6 +357,8 @@ public sealed class AppleMusicCatalogService(
 
         var genres = track.TryGetProperty("primaryGenreName", out var genre) && genre.ValueKind == JsonValueKind.String
             ? ProviderTags.Combine([genre.GetString()]) : [];
-        return new AppleMusicCatalogTrack(id, title, artist, albumName, releaseYear, trackNumber, durationMs, null, genres);
+        return new AppleMusicCatalogTrack(id, title, artist, albumName, releaseYear, trackNumber, durationMs, null, genres,
+            CoverUrl: track.TryGetProperty("artworkUrl100", out var art) && art.ValueKind == JsonValueKind.String ? art.GetString() : null,
+            CollectionId: track.TryGetProperty("collectionId", out var collection) && collection.ValueKind == JsonValueKind.Number && collection.TryGetInt64(out var cid) ? cid : null);
     }
 }

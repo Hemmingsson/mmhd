@@ -400,6 +400,16 @@ public class IndexService(
                 // File content changed — clear stale downstream state so fingerprint
                 // and enrichment re-run for this track.
                 existing.ResetEnrichment(restoreOriginal: false);
+                if (existing.OriginalMetadataCaptured)
+                {
+                    existing.OriginalLabel = metadata.Label;
+                    existing.OriginalCatalogNumber = metadata.CatalogNumber;
+                }
+                if (!existing.IsManuallyApproved)
+                {
+                    existing.Label = metadata.Label;
+                    existing.CatalogNumber = metadata.CatalogNumber;
+                }
                 existing.ResetLibraryBuild();
             }
             else

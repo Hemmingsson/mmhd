@@ -45,6 +45,23 @@ public sealed record WrittenTagSet(
     string? AlbumArtistSort,
     string? Lyrics)
 {
+    public string? DiscogsReleaseId { get; init; }
+    public string? DiscogsAlbumGenre { get; init; }
+    public string? DiscogsAlbumStyle { get; init; }
+
+    internal static async Task<WrittenTagSet> PreviewAsync(SongMetadata song, AlbumIdentity identity,
+        DiscogsGenreLookup? discogs, CancellationToken ct)
+    {
+        var effective = await EffectiveDiscogsTags.ResolveAsync(song, identity, discogs, ct);
+        return From(song, identity) with
+        {
+            Genre = Metadata.MultiValue.Join(effective.Genres),
+            DiscogsReleaseId = effective.ReleaseId,
+            DiscogsAlbumGenre = Metadata.MultiValue.Join(effective.AlbumGenres),
+            DiscogsAlbumStyle = Metadata.MultiValue.Join(effective.AlbumStyles)
+        };
+    }
+
     private const string VariousArtists = "Various Artists";
 
     /// <summary>Ordered field accessors with their album-identity classification — the diff iterates this.</summary>
@@ -70,6 +87,9 @@ public sealed record WrittenTagSet(
         // Descriptive fields written from the song row (not the reconciled identity), so classified
         // track-level for the feed even though several are album-level in nature.
         (nameof(Genre), false, s => s.Genre),
+        (nameof(DiscogsReleaseId), true, s => s.DiscogsReleaseId),
+        (nameof(DiscogsAlbumGenre), true, s => s.DiscogsAlbumGenre),
+        (nameof(DiscogsAlbumStyle), true, s => s.DiscogsAlbumStyle),
         (nameof(ReleaseDate), false, s => s.ReleaseDate),
         (nameof(OriginalReleaseDate), false, s => s.OriginalReleaseDate),
         (nameof(Label), false, s => s.Label),

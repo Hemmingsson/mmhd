@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { onDestroy } from 'svelte';
+  import { createPipelineHomeData } from './pipeline-home-data.svelte.ts';
   import { poll } from '#lib/poll.ts';
   import { LinearProgress } from '#lib/components/ui/progress/index.ts';
   import {
@@ -24,24 +26,12 @@
   import * as AlertDialog from '#lib/components/ui/alert-dialog/index.ts';
   import * as GroupedList from '#lib/components/ui/grouped-list/index.ts';
   import {
-    fetchAlbums,
     hydrateAlbums,
-    fetchDuplicates,
-    fetchQualityOverview,
-    fetchQualityProgress,
-    fetchSongs,
-    fetchStats,
     mapEnrichmentStatus,
     sortAlbumsByRecency,
     triggerEnrichmentScan,
     type AlbumSummary,
-    type AlbumSummaryDto,
-    type ApiOverviewActivity,
-    type ApiSong,
-    type ApiStats,
-    type DuplicatesResponse,
-    type QualityOverview,
-    type QualityProgress
+    type ApiOverviewActivity
   } from '#lib/api-client.ts';
   import { isBuiltSong } from '#lib/album-sections.ts';
   import { activityDot } from '#lib/activity-tone.ts';
@@ -56,7 +46,7 @@
   import { isAdmin } from '#lib/auth/capabilities.ts';
   import { cn } from '#lib/utils.ts';
   import { formatBytesShort } from '#lib/formatters.ts';
-  import { inboxCounts, publishInboxQueueCount } from '#lib/stores/nav-badges.svelte.ts';
+  import { inboxCounts } from '#lib/stores/nav-badges.svelte.ts';
 
   // The pipeline's home: what is running and how to hold it, what the library looks like, where
   // each stage stands, what is waiting for a decision, and what just happened. On a phone it is
@@ -72,66 +62,23 @@
   let { isDemo = false }: { isDemo?: boolean } = $props();
 
   // ── data layer (reuses the existing api-client + album-sections) ───────────
-  let stats = $state<ApiStats | null>(null);
-  let songs = $state<ApiSong[]>([]);
-  let albumDtos = $state<AlbumSummaryDto[]>([]);
-  let quality = $state<QualityOverview | null>(null);
-  let qualityProgress = $state<QualityProgress | null>(null);
-  let duplicates = $state<DuplicatesResponse | null>(null);
-  let loaded = $state(false);
-  let loadError = $state(false);
+  const { data, load: loadAll, destroy } = createPipelineHomeData(() => isAdmin(page.data.user));
+  onDestroy(destroy);
   let rescanning = $state(false);
+  const failedSections = $derived(
+    Object.entries({
+      stats: 'Source files',
+      songs: 'Library figures',
+      albums: 'Just landed',
+      quality: 'Quality',
+      progress: 'Quality progress',
+      duplicates: 'Duplicates'
+    })
+      .filter(([key]) => data.status[key as keyof typeof data.status] === 'error')
+      .map(([, label]) => label)
+  );
 
-  // Guard against overlapping polls: during an active scan the API is busy and a
-  // full refresh (which includes the entire song list) can take longer than the
-  // poll interval. Without this, ticks stack up faster than they drain, saturating
-  // the same-origin proxy — whose 10s header-timeout then aborts the in-flight
-  // requests (surfacing as the misleading "access control checks" console error)
-  // and bogs down the page. Skipping a tick while one is in flight makes the
-  // cadence adaptively back off under load.
-  let loadInFlight = false;
-  async function loadAll() {
-    if (loadInFlight) return;
-    loadInFlight = true;
-    try {
-      const [stRes, songsRes, albumsRes, qRes, qpRes, dupRes] = await Promise.allSettled([
-        fetchStats(),
-        fetchSongs(),
-        fetchAlbums(),
-        fetchQualityOverview(),
-        // Admin only on the server; anyone else would poll a 403.
-        isAdmin(page.data.user) ? fetchQualityProgress() : null,
-        fetchDuplicates()
-      ]);
-      if (stRes.status === 'fulfilled') stats = stRes.value;
-      if (songsRes.status === 'fulfilled') songs = songsRes.value;
-      if (albumsRes.status === 'fulfilled') albumDtos = albumsRes.value;
-      // Quality grading may be unconfigured — failure just leaves the KPI as "—".
-      if (qRes.status === 'fulfilled') quality = qRes.value;
-      if (qpRes.status === 'fulfilled') qualityProgress = qpRes.value;
-      if (dupRes.status === 'fulfilled') duplicates = dupRes.value;
-      // This page already holds the two responses the Inbox badge counts from, and polls them
-      // more often than the badge refreshes; handing them over keeps the badge, the Inbox hub and
-      // this page's "Awaiting you" on the same, freshest figures.
-      if (dupRes.status === 'fulfilled')
-        publishInboxQueueCount('dupes', (dupRes.value.duplicateGroups ?? []).length);
-      if (qRes.status === 'fulfilled') publishInboxQueueCount('ai', qRes.value.aiFlaggedCount);
-      // Quality failures stay silent (may be legitimately unconfigured); the core
-      // fetches failing means the KPIs below are stale/missing, so say so.
-      loadError =
-        stRes.status === 'rejected' ||
-        songsRes.status === 'rejected' ||
-        dupRes.status === 'rejected';
-      loaded = true;
-    } finally {
-      loadInFlight = false;
-    }
-  }
-
-  // Re-poll on the same cadence as the rest of the app so counts stay fresh
-  // while a job runs (paused while the page is hidden). The SSE-backed conveyor
-  // updates independently, and the in-flight guard above keeps a slow refresh
-  // from stacking up.
+  // Each result publishes immediately; the loader holds its guard until every request settles.
   $effect(() => poll(() => void loadAll(), 8_000, { immediate: true }));
 
   // ── live pipeline (SSE) ────────────────────────────────────────────────────
@@ -145,17 +92,17 @@
   $effect(() => pipelineOverlay.keepLive());
 
   // ── KPI derivations (all from REAL data; null → skeleton / em-dash) ─────────
-  const sourceTotal = $derived(stats?.tracks?.total ?? null);
-  const sourceBytes = $derived(stats?.storage?.totalBytes ?? null);
+  const sourceTotal = $derived(data.stats?.tracks?.total ?? null);
+  const sourceBytes = $derived(data.stats?.storage?.totalBytes ?? null);
 
   const inLibrary = $derived.by(() => {
-    if (!loaded) return null;
-    return songs.filter(isBuiltSong).length;
+    if (data.songs === null) return null;
+    return data.songs.filter(isBuiltSong).length;
   });
 
   const matchedCount = $derived.by(() => {
-    if (!loaded) return null;
-    return songs.filter((s) => mapEnrichmentStatus(s.enrichmentStatus) === 'complete').length;
+    if (data.songs === null) return null;
+    return data.songs.filter((s) => mapEnrichmentStatus(s.enrichmentStatus) === 'complete').length;
   });
 
   const enrichedPct = $derived.by(() => {
@@ -183,12 +130,12 @@
   const aiFlaggedCount = $derived(inbox.ai);
   const awaitingYou = $derived(inbox.total);
 
-  const avgQuality = $derived(quality?.library?.averageScore ?? null);
-  const qualityGraded = $derived(quality?.library?.graded ?? null);
+  const avgQuality = $derived(data.quality?.library?.averageScore ?? null);
+  const qualityGraded = $derived(data.quality?.library?.graded ?? null);
 
   // Duplicate tracks flagged by fingerprint dedupe (DB-backed; read-only count). The Dedupe stage's
   // figure — tracks, not the groups the Inbox queue decides on.
-  const duplicateCount = $derived(duplicates?.totalDuplicates ?? null);
+  const duplicateCount = $derived(data.duplicates?.totalDuplicates ?? null);
 
   // Consensus "Decide" count — files that reached a terminal enrichment verdict
   // (matched or sent to review). Live from the SSE snapshot while enriching,
@@ -200,8 +147,8 @@
 
   // Errors — failed enrichment in the current dataset (not a fabricated 24h window).
   const errorCount = $derived.by(() => {
-    if (!loaded) return null;
-    return songs.filter((s) => mapEnrichmentStatus(s.enrichmentStatus) === 'failed').length;
+    if (data.songs === null) return null;
+    return data.songs.filter((s) => mapEnrichmentStatus(s.enrichmentStatus) === 'failed').length;
   });
 
   // ── conveyor stages ─────────────────────────────────────────────────────────
@@ -296,7 +243,7 @@
         id: 'grade',
         label: 'AI grade',
         count: qualityGraded,
-        live: qualityProgress?.active === true,
+        live: data.progress?.active === true,
         paused: false,
         rate: null
       },
@@ -357,8 +304,8 @@
     if (st.id === 'dedupe') {
       if (duplicateCount != null)
         lines.push({ label: 'Duplicates', value: duplicateCount.toLocaleString() });
-      if (duplicates?.groups != null)
-        lines.push({ label: 'Clusters', value: duplicates.groups.toLocaleString() });
+      if (data.duplicates?.groups != null)
+        lines.push({ label: 'Clusters', value: data.duplicates.groups.toLocaleString() });
       return lines;
     }
 
@@ -388,9 +335,9 @@
 
   // ── just landed (the newest albums the server grouped) ──────────────────────
   const justLanded = $derived.by<AlbumSummary[]>(() => {
-    if (!loaded || albumDtos.length === 0) return [];
-    const byId = new Map(songs.map((song) => [song.id, song]));
-    return sortAlbumsByRecency(hydrateAlbums(albumDtos, byId)).slice(0, 6);
+    if (!data.songs || !data.albums || data.albums.length === 0) return [];
+    const byId = new Map(data.songs.map((song) => [song.id, song]));
+    return sortAlbumsByRecency(hydrateAlbums(data.albums, byId)).slice(0, 6);
   });
 
   function albumInitials(title: string): string {
@@ -538,6 +485,7 @@
     id: 'review' | 'dupes' | 'ai';
     icon: Component;
     count: number | null;
+    pending: boolean;
     label: string;
     body: string;
     href: string;
@@ -550,6 +498,7 @@
       id: 'review',
       icon: Tag,
       count: tagReviewCount,
+      pending: data.status.songs === 'pending',
       label: 'Tag reviews',
       body: "Providers couldn't agree — pick the right candidate or fix the fields yourself.",
       href: '/inbox?tab=review'
@@ -558,6 +507,7 @@
       id: 'dupes',
       icon: Copy,
       count: inbox.dupes,
+      pending: data.status.duplicates === 'pending',
       label: 'Ambiguous duplicates',
       body: "Same fingerprint, can't auto-pick which copy to keep.",
       href: '/inbox?tab=dupes'
@@ -566,6 +516,7 @@
       id: 'ai',
       icon: Sparkles,
       count: aiFlaggedCount,
+      pending: data.status.quality === 'pending',
       label: 'AI flagged',
       body: 'The quality grader thinks these matches look wrong or questionable — worth a second look.',
       href: '/inbox?tab=ai'
@@ -717,13 +668,13 @@
     </PageToolbarV2>
 
     <div class="mx-auto flex w-full max-w-6xl flex-col gap-7 pt-2 pb-8 md:gap-6 md:px-7 md:pt-6">
-      {#if loadError}
+      {#if failedSections.length > 0}
         <GroupedList.Section>
           <GroupedList.Row
             icon={TriangleAlert}
             iconClass="bg-destructive/12 text-destructive-text"
             label="Some figures failed to load"
-            sublabel="What's below may be missing or out of date."
+            sublabel={`${failedSections.join(', ')} unavailable or out of date.`}
           >
             {#snippet trailing()}
               <Button
@@ -813,7 +764,7 @@
             fmtNum(sourceTotal),
             sourceBytes != null ? formatBytesShort(sourceBytes) : null,
             {
-              loading: sourceTotal == null && !loaded,
+              loading: sourceTotal == null && data.status.stats === 'pending',
               tone: sourceTotal == null ? 'text-muted-foreground' : undefined
             }
           )}
@@ -821,15 +772,15 @@
             'In library',
             fmtNum(inLibrary),
             enrichedPct != null ? `${enrichedPct.toFixed(0)}% matched` : null,
-            { loading: inLibrary == null }
+            { loading: inLibrary == null && data.status.songs === 'pending' }
           )}
-          {@render kpi('In flight', inFlight.toLocaleString(), null, { loading: !loaded })}
+          {@render kpi('In flight', inFlight.toLocaleString(), null, { loading: !overview })}
           <!-- The only interactive figure: it opens the Inbox. -->
           <a
             href="/inbox"
             class="group hover:bg-accent focus-visible:ring-ring min-w-0 flex-1 px-4 py-4 focus-visible:ring-2 focus-visible:outline-hidden focus-visible:ring-inset xl:px-5"
           >
-            {#if awaitingYou == null && !loaded}
+            {#if awaitingYou == null && (data.status.duplicates === 'pending' || data.status.quality === 'pending')}
               <Skeleton class="h-7 w-12" />
             {:else if awaitingYou == null}
               <div class="text-muted-foreground text-xl leading-tight font-semibold">—</div>
@@ -854,12 +805,12 @@
               ? `${qualityGraded.toLocaleString()} graded`
               : null,
             {
-              loading: avgQuality == null && !loaded,
+              loading: avgQuality == null && data.status.quality === 'pending',
               tone: avgQuality == null ? 'text-muted-foreground' : undefined
             }
           )}
           {@render kpi('Errors', fmtNum(errorCount), null, {
-            loading: errorCount == null,
+            loading: errorCount == null && data.status.songs === 'pending',
             tone: (errorCount ?? 0) > 0 ? 'text-destructive-text' : undefined
           })}
         </div>
@@ -869,16 +820,18 @@
           {@render valueRow(
             'Source files',
             `${fmtNum(sourceTotal)}${sourceBytes != null ? ` · ${formatBytesShort(sourceBytes)}` : ''}`,
-            { loading: sourceTotal == null && !loaded }
+            { loading: sourceTotal == null && data.status.stats === 'pending' }
           )}
           {@render valueRow(
             'In library',
             `${fmtNum(inLibrary)}${enrichedPct != null ? ` · ${enrichedPct.toFixed(0)}% matched` : ''}`,
-            { loading: inLibrary == null }
+            { loading: inLibrary == null && data.status.songs === 'pending' }
           )}
-          {@render valueRow('In flight', inFlight.toLocaleString(), { loading: !loaded })}
+          {@render valueRow('In flight', inFlight.toLocaleString(), { loading: !overview })}
           {@render valueRow('Awaiting you', fmtNum(awaitingYou), {
-            loading: awaitingYou == null && !loaded,
+            loading:
+              awaitingYou == null &&
+              (data.status.duplicates === 'pending' || data.status.quality === 'pending'),
             href: '/inbox',
             attention: (awaitingYou ?? 0) > 0,
             tone: (awaitingYou ?? 0) > 0 ? 'text-foreground font-medium' : undefined
@@ -886,10 +839,10 @@
           {@render valueRow(
             'Avg quality',
             `${avgQuality == null ? '—' : avgQuality.toFixed(1)}${qualityGraded ? ` · ${qualityGraded.toLocaleString()} graded` : ''}`,
-            { loading: avgQuality == null && !loaded }
+            { loading: avgQuality == null && data.status.quality === 'pending' }
           )}
           {@render valueRow('Errors', fmtNum(errorCount), {
-            loading: errorCount == null,
+            loading: errorCount == null && data.status.songs === 'pending',
             tone: (errorCount ?? 0) > 0 ? 'text-destructive-text font-medium' : undefined
           })}
         </div>
@@ -1012,7 +965,7 @@
           >
             {#snippet trailing()}
               {#if row.count == null}
-                {#if loaded}
+                {#if !row.pending}
                   <span class="text-body text-muted-foreground tabular-nums md:text-sm">—</span>
                 {:else}
                   <Skeleton class="h-4 w-6" />
@@ -1082,7 +1035,7 @@
           {#snippet header()}
             {@render sectionHeader('Just landed', { href: '/library', label: 'See all' })}
           {/snippet}
-          {#if !loaded}
+          {#if (data.albums === null && data.status.albums === 'pending') || (data.songs === null && data.status.songs === 'pending')}
             {#each Array(4) as _, i (i)}
               <div class="flex items-center gap-3 px-4 py-2.5">
                 <Skeleton class="size-10 shrink-0 rounded-sm" />
@@ -1140,6 +1093,10 @@
                 {/snippet}
               </GroupedList.Row>
             {/each}
+          {:else if data.albums === null || data.songs === null}
+            <p class="text-body text-muted-foreground px-4 py-6 text-center md:text-sm">
+              Albums couldn't be loaded. Try again above.
+            </p>
           {:else}
             <p class="text-body text-muted-foreground px-4 py-6 text-center md:text-sm">
               Nothing in the library yet.
