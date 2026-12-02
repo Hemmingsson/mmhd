@@ -286,6 +286,7 @@ public sealed partial class CatalogIngestor(
             .Include(r => r.Formats)
             .Include(r => r.Identifiers)
             .Include(r => r.Styles)
+            .Include(r => r.SourceGenres)
             .FirstOrDefaultAsync(r => r.DiscogsId == src.Id, ct);
 
         if (release is null)
@@ -305,6 +306,16 @@ public sealed partial class CatalogIngestor(
         release.Status = NullIfBlank(src.Status);
         release.Notes = NullIfBlank(src.Notes);
         release.GenresJson = SerializeJson(src.Genres);
+        release.SourceGenres.Clear();
+        foreach (var term in src.Genres ?? [])
+        {
+            release.SourceGenres.Add(new CatalogEditionGenre
+            {
+                Sequence = release.SourceGenres.Count, Original = term,
+                GenreId = Metadata.DiscogsGenres.Classify(term, "Discogs", "genres").GenreId
+            });
+        }
+        release.SourceStyles = src.Styles?.ToArray() ?? [];
         release.Thumb = NullIfBlank(src.Thumb) ?? FirstImageUri(src.Images);
         release.FormatSummary = BuildFormatSummary(src.Formats);
         release.LabelSummary = BuildLabelSummary(src.Labels);
@@ -357,6 +368,15 @@ public sealed partial class CatalogIngestor(
         return release;
     }
 
+    private static Dictionary<(CatalogEntityKind Kind, long Id, string Role), CatalogDiscographyEntry> IndexEntries(
+        List<CatalogDiscographyEntry> existing)
+    {
+        var index = new Dictionary<(CatalogEntityKind, long, string), CatalogDiscographyEntry>(existing.Count);
+        foreach (var entry in existing)
+            index.TryAdd((entry.ItemKind, entry.ItemDiscogsId, entry.Role), entry);
+        return index;
+    }
+
     private async Task<int> UpsertArtistDiscographyCoreAsync(
         int artistId, IReadOnlyList<DiscogsArtistReleaseEntry> entries, bool complete, CancellationToken ct = default)
     {
@@ -368,6 +388,7 @@ public sealed partial class CatalogIngestor(
             .Where(e => e.OwnerKind == CatalogDiscographyOwner.Artist && e.OwnerId == artistId)
             .ToListAsync(ct);
 
+        var index = IndexEntries(existing);
         var kept = new HashSet<(CatalogEntityKind Kind, long Id, string Role)>();
         var sequence = 0;
         foreach (var entry in entries)
@@ -376,12 +397,10 @@ public sealed partial class CatalogIngestor(
                 ? CatalogEntityKind.Master
                 : CatalogEntityKind.Release;
             var role = entry.Role?.Trim() ?? string.Empty;
-            kept.Add((kind, entry.Id, role));
+            var key = (kind, entry.Id, role);
+            kept.Add(key);
 
-            CatalogDiscographyEntry row;
-            var match = existing.FirstOrDefault(e =>
-                e.ItemKind == kind && e.ItemDiscogsId == entry.Id && e.Role == role);
-            if (match is null)
+            if (!index.TryGetValue(key, out var row))
             {
                 row = new CatalogDiscographyEntry
                 {
@@ -393,10 +412,7 @@ public sealed partial class CatalogIngestor(
                 };
                 db.CatalogDiscographyEntries.Add(row);
                 existing.Add(row);
-            }
-            else
-            {
-                row = match;
+                index[key] = row;
             }
 
             row.Sequence = sequence++;
@@ -443,18 +459,17 @@ public sealed partial class CatalogIngestor(
             .Where(e => e.OwnerKind == CatalogDiscographyOwner.Label && e.OwnerId == labelId)
             .ToListAsync(ct);
 
+        var index = IndexEntries(existing);
         var kept = new HashSet<(CatalogEntityKind Kind, long Id, string Role)>();
         var sequence = 0;
         foreach (var entry in entries)
         {
             const CatalogEntityKind kind = CatalogEntityKind.Release;
             const string role = "";
-            kept.Add((kind, entry.Id, role));
+            var key = (kind, entry.Id, role);
+            kept.Add(key);
 
-            CatalogDiscographyEntry row;
-            var match = existing.FirstOrDefault(e =>
-                e.ItemKind == kind && e.ItemDiscogsId == entry.Id && e.Role == role);
-            if (match is null)
+            if (!index.TryGetValue(key, out var row))
             {
                 row = new CatalogDiscographyEntry
                 {
@@ -466,10 +481,7 @@ public sealed partial class CatalogIngestor(
                 };
                 db.CatalogDiscographyEntries.Add(row);
                 existing.Add(row);
-            }
-            else
-            {
-                row = match;
+                index[key] = row;
             }
 
             row.Sequence = sequence++;
@@ -500,11 +512,6 @@ public sealed partial class CatalogIngestor(
         var now = time.GetUtcNow().UtcDateTime;
         var master = await db.CatalogMasters.FirstOrDefaultAsync(m => m.Id == masterId, ct)
             ?? throw new InvalidOperationException($"Catalog master {masterId} not found.");
-
-        // Versions are release stubs under the master; stored as discography-style rows is not used —
-        // the listing stamps VersionsFetchedAtUtc / VersionCount and creates Listed release stubs.
-        // Keep a DiscographyOwner.Artist-style uniqueness isn't applicable; versions only update master meta.
-        _ = complete;
 
         var sequence = 0;
         foreach (var version in versions)

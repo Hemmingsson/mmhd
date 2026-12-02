@@ -3,6 +3,7 @@ using System.Text.Json;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using MusicHoarder.Api.Discogs;
+using MusicHoarder.Api.Enrichment;
 using MusicHoarder.Api.Options;
 using MusicHoarder.Api.Persistence;
 
@@ -140,9 +141,15 @@ public sealed class CatalogFetcher(
         return master;
     }
 
-    public async Task<CatalogRelease?> EnsureReleaseAsync(long discogsId, bool force = false, CancellationToken ct = default)
+    public Task<CatalogRelease?> EnsureReleaseAsync(long discogsId, bool force = false, CancellationToken ct = default) =>
+        EnsureReleaseAsync(discogsId, force, ct, ct);
+
+    public Task<CatalogRelease?> RefreshReleaseDetailAsync(long discogsId, CancellationToken budget, CancellationToken caller) =>
+        EnsureReleaseAsync(discogsId, false, budget, caller);
+
+    private async Task<CatalogRelease?> EnsureReleaseAsync(long discogsId, bool force, CancellationToken ct, CancellationToken caller)
     {
-        var existing = await db.CatalogReleases.FirstOrDefaultAsync(r => r.DiscogsId == discogsId, ct);
+        var existing = await db.CatalogReleases.FirstOrDefaultAsync(r => r.DiscogsId == discogsId, caller);
         if (!force && IsFresh(existing))
             return existing;
 
@@ -158,6 +165,14 @@ public sealed class CatalogFetcher(
         {
             await ingestor.MarkUnavailableAsync(CatalogEntityKind.Release, discogsId, null, ct);
             return null;
+        }
+        catch (Exception ex) when (!caller.IsCancellationRequested &&
+            ex is DiscogsApiException or ProviderRateLimitedException or HttpRequestException or OperationCanceledException)
+        {
+            // The detail endpoint can serve the saved graph. Other callers still need the
+            // provider exception (in particular Retry-After) to schedule their next attempt.
+            await ingestor.MarkUnavailableAsync(CatalogEntityKind.Release, discogsId, "Release refresh failed", caller);
+            throw;
         }
 
         if (document is null)

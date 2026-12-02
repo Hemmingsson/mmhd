@@ -127,6 +127,33 @@ public class IndexServiceTests : IDisposable
         Assert.Equal(acquired, row.AcquiredAtUtc);        // but the acquisition time stands still
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Changed_source_updates_the_original_release_tags_and_respects_manual_approval(bool locked)
+    {
+        var path = Path.Combine(tempDir, "changed.mp3");
+        await File.WriteAllBytesAsync(path, [1, 2, 3]);
+        await using var db = NewContext();
+        var song = Seed(path.Replace('\\', '/'));
+        song.FileSizeBytes = 999;
+        song.Label = "Old embedded label";
+        song.CaptureOriginalMetadata();
+        song.Label = "Previous review";
+        if (locked) song.LockManualApproval();
+        db.Songs.Add(song);
+        await db.SaveChangesAsync();
+
+        var scanner = new StubFileScanner("New Records", "NEW04");
+        await CreateService(db, scanner: scanner).IndexAsync(Guid.NewGuid(), tempDir);
+
+        var row = await db.Songs.IgnoreQueryFilters().SingleAsync();
+        Assert.Equal("New Records", row.OriginalLabel);
+        Assert.Equal("NEW04", row.OriginalCatalogNumber);
+        Assert.Equal(locked ? "Previous review" : "New Records", row.Label);
+        Assert.Equal(locked ? null : "NEW04", row.CatalogNumber);
+    }
+
     [Fact]
     public async Task Index_BackfillsAcquiredAtUtc_OnRowsPredatingTheColumn()
     {
@@ -341,8 +368,8 @@ public class IndexServiceTests : IDisposable
     // applies to the configured source root, so those tests also point sourceDirectory at the temp dir.
     private static IndexService CreateService(
         MusicHoarderDbContext db, int settleSeconds = 0, string sourceDirectory = "/source",
-        string downloadDirectory = "") => new(
-        new StubFileScanner(),
+        string downloadDirectory = "", IFileScanner? scanner = null) => new(
+        scanner ?? new StubFileScanner(),
         db,
         new ScanProgressTracker(),
         new StubOwnerLookup(),
@@ -365,7 +392,7 @@ public class IndexServiceTests : IDisposable
     }
 
     // Returns metadata as the real scanner would for an untagged file with no embedded art.
-    private sealed class StubFileScanner : IFileScanner
+    private sealed class StubFileScanner(string? label = null, string? catalogNumber = null) : IFileScanner
     {
         public Task<SongMetadata?> ScanFileAsync(string filePath, bool tagsOnly = false, CancellationToken ct = default)
         {
@@ -381,6 +408,8 @@ public class IndexServiceTests : IDisposable
                 IndexedAtUtc = indexedAt,
                 AcquiredAtUtc = SongMetadata.SeedAcquiredAt(lastModified, indexedAt),
                 HasCoverArt = false,
+                Label = label,
+                CatalogNumber = catalogNumber,
             });
         }
     }

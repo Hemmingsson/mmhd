@@ -36,11 +36,12 @@ internal static class MusicBrainzResponseMapper
         // back to freeform tags when no genre is set — SpotiFLAC's MusicBrainz-tag approach.
         var genre = BuildGenre(r.Genres) ?? BuildGenre(r.Tags);
 
-        // Label + catalog number off the release's first label-info entry that names a label.
-        var labelInfo = release?.LabelInfo?.FirstOrDefault(li => !string.IsNullOrWhiteSpace(li.Label?.Name));
-        var catalogNumber = release?.LabelInfo?
-            .Select(li => li.CatalogNumber)
-            .FirstOrDefault(c => !string.IsNullOrWhiteSpace(c));
+        // Keep both values on the same label-info entry, preferring one with a complete pair.
+        var entries = release?.LabelInfo;
+        var labelInfo = entries?.FirstOrDefault(li => !string.IsNullOrWhiteSpace(li.Label?.Name) && !string.IsNullOrWhiteSpace(li.CatalogNumber))
+            ?? entries?.FirstOrDefault(li => !string.IsNullOrWhiteSpace(li.Label?.Name))
+            ?? entries?.FirstOrDefault(li => !string.IsNullOrWhiteSpace(li.CatalogNumber));
+        var catalogNumber = labelInfo?.CatalogNumber;
 
         return new MusicBrainzRecording(
             Id: r.Id,

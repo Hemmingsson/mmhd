@@ -111,7 +111,8 @@ public sealed class AppleMusicAlbumIndex(
                 detail.Year,
                 t.TrackNumber > 0 ? t.TrackNumber : null,
                 t.DurationMs,
-                null))
+                null,
+                CoverUrl: detail.ArtworkUrl))
             .ToList();
         logger.LogInformation(
             "Apple Music album '{AppleAlbum}' by {AppleArtist} (collection {CollectionId}) holds {Count} track(s) for '{Album}' by {Artist}",

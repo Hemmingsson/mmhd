@@ -18,7 +18,8 @@ public record DeezerCatalogTrack(
     /// <c>contributors</c> array; null on search results and single-artist payloads.</summary>
     string? Artists = null,
     string? AlbumId = null,
-    string[]? Tags = null);
+    string[]? Tags = null,
+    string? CoverUrl = null);
 
 /// <summary>A Deezer album with its full tracklist (from <c>GET /album/{id}</c>).</summary>
 public record DeezerAlbumDetail(
