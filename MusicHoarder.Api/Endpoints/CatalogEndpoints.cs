@@ -5,6 +5,7 @@ using MusicHoarder.Api.Auth;
 using MusicHoarder.Api.Auth.EndpointFilters;
 using MusicHoarder.Api.Catalog;
 using MusicHoarder.Api.Catalog.Query;
+using MusicHoarder.Api.Catalog.Selection;
 using MusicHoarder.Api.Options;
 using MusicHoarder.Api.Jobs;
 using MusicHoarder.Api.Artists;
@@ -43,6 +44,8 @@ public static class CatalogEndpoints
         group.MapGet("/facets", GetFacets);
         group.MapGet("/library-artist", FindLibraryArtist);
         group.MapGet("/library-profile", LibraryProfiles.GetResolvedAsync);
+        group.MapPut("/library-profile/{kind}/{id:int}/locks/{field}", ProfileLocks.SetAsync);
+        group.MapDelete("/library-profile/{kind}/{id:int}/locks/{field}", ProfileLocks.RemoveAsync);
         group.MapGet("/releases/{id:int}/availability", GetAvailability);
         group.MapPost("/releases/{id:int}/acquire", Acquire);
         group.MapGet("/images/{id:int}", GetImage);

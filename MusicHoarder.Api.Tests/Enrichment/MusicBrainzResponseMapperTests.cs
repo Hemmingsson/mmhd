@@ -10,6 +10,22 @@ namespace MusicHoarder.Api.Tests.Enrichment;
 public class MusicBrainzResponseMapperTests
 {
     [Fact]
+    public void MapRecording_UsesTheCatalogNumberOfTheSelectedLabel()
+    {
+        var dto = new MusicBrainzRecordingDto
+        {
+            Id = "recording",
+            Releases = [new() { LabelInfo = [
+                new() { Label = new() { Name = "Another Records" } },
+                new() { Label = new() { Name = "Honey Butter Records" }, CatalogNumber = "HONEY004" }
+            ] }]
+        };
+        var mapped = MusicBrainzResponseMapper.MapRecording(dto);
+        Assert.Equal("Honey Butter Records", mapped.Label);
+        Assert.Equal("HONEY004", mapped.CatalogNumber);
+    }
+
+    [Fact]
     public void MapRecording_SortCredit_FallsBackToDisplayName_WhenSortNameAbsent()
     {
         var dto = new MusicBrainzRecordingDto

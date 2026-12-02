@@ -1,6 +1,8 @@
 using System.IO.Abstractions;
 using Microsoft.Extensions.Logging.Abstractions;
 using MusicHoarder.Api.Scanner;
+using MusicHoarder.Api.Library;
+using MusicHoarder.Api.Metadata;
 
 namespace MusicHoarder.Api.Tests.Scanner;
 
@@ -12,6 +14,43 @@ public class FileScannerTests : IDisposable
 {
     private static readonly string FixtureDir = Path.Combine(AppContext.BaseDirectory, "Fixtures");
     private readonly List<string> tempFiles = [];
+
+    [Theory]
+    [InlineData("silence.mp3")]
+    [InlineData("silence.flac")]
+    [InlineData("silence.m4a")]
+    public async Task Release_tags_round_trip_through_the_builder_and_scanner(string fixture)
+    {
+        var path = CopyFixture(fixture);
+        var scanner = CreateScanner();
+        var song = (await scanner.ScanFileAsync(path, tagsOnly: true))!;
+        song.Label = "Honey Butter Records";
+        song.CatalogNumber = "HONEY004";
+        var writer = new TagLibLibraryTagWriter();
+        await writer.WriteTagsAsync(path, song, AlbumIdentity.FromSong(song));
+        var tagged = await scanner.ScanFileAsync(path, tagsOnly: true);
+        Assert.Equal(song.Label, tagged?.Label);
+        Assert.Equal(song.CatalogNumber, tagged?.CatalogNumber);
+
+        song.Label = null;
+        song.CatalogNumber = null;
+        await writer.WriteTagsAsync(path, song, AlbumIdentity.FromSong(song));
+        var cleared = await scanner.ScanFileAsync(path, tagsOnly: true);
+        Assert.NotNull(cleared);
+        Assert.Null(cleared.Label);
+        Assert.Null(cleared.CatalogNumber);
+    }
+
+    [Fact]
+    public void Release_filename_suggests_a_label_catalog_pair_only_for_the_labelled_layout()
+    {
+        var suggestion = ReleaseFilenameSuggestion.From("Honey Butter Records – Jehan – Sucré Salé EP [HONEY004].mp3");
+        Assert.Equal("Honey Butter Records", suggestion?.Label);
+        Assert.Equal("HONEY004", suggestion?.CatalogNumber);
+        Assert.Null(ReleaseFilenameSuggestion.From("Jehan – Sucré Salé EP [HONEY004].mp3"));
+        Assert.Null(ReleaseFilenameSuggestion.From("Honey Butter Records – Jehan – Sucré Salé EP [Remix].mp3"));
+        Assert.Null(ReleaseFilenameSuggestion.From("Honey Butter Records – Jehan – Sucré Salé EP.mp3"));
+    }
 
     [Fact]
     public async Task ScanFile_SetsHasCoverArt_WhenEmbeddedPicturePresent()

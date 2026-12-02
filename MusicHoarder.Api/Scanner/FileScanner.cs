@@ -32,6 +32,8 @@ public class FileScanner(
 
             string? artist = null;
             string? albumArtist = null;
+            string? label = null;
+            string? catalogNumber = null;
             string? album = null;
             string? title = null;
             int? year = null;
@@ -59,6 +61,8 @@ public class FileScanner(
                 title = NullIfEmpty(tag.Title);
                 year = tag.Year != 0 ? (int)tag.Year : null;
                 trackNumber = tag.Track != 0 ? (int)tag.Track : null;
+
+                (label, catalogNumber) = ReadReleaseTags(tagFile);
 
                 if (tagFile.Properties?.Duration.TotalMilliseconds > 0)
                     durationMs = (int)tagFile.Properties.Duration.TotalMilliseconds;
@@ -89,6 +93,8 @@ public class FileScanner(
                 Extension = extension,
                 FileSizeBytes = fileSize,
                 LastModifiedUtc = lastModified,
+                Label = NullIfEmpty(label),
+                CatalogNumber = NullIfEmpty(catalogNumber),
                 Artist = artist,
                 AlbumArtist = albumArtist,
                 Album = album,
@@ -112,6 +118,19 @@ public class FileScanner(
             logger.LogWarning("Failed to process {File}: {Message}", fileName, ex.Message);
             return null;
         }
+    }
+
+    private static (string? Label, string? CatalogNumber) ReadReleaseTags(TagLib.File file)
+    {
+        if (file.GetTag(TagLib.TagTypes.Id3v2, false) is TagLib.Id3v2.Tag id3)
+            return (TagLib.Id3v2.TextInformationFrame.Get(id3, "TPUB", false)?.Text.FirstOrDefault(),
+                TagLib.Id3v2.UserTextInformationFrame.Get(id3, "CATALOGNUMBER", false)?.Text.FirstOrDefault());
+        if (file.GetTag(TagLib.TagTypes.Xiph, false) is TagLib.Ogg.XiphComment xiph)
+            return (xiph.GetFirstField("LABEL"), xiph.GetFirstField("CATALOGNUMBER"));
+        if (file.GetTag(TagLib.TagTypes.Apple, false) is TagLib.Mpeg4.AppleTag apple)
+            return (apple.GetDashBoxes("com.apple.iTunes", "LABEL")?.FirstOrDefault(),
+                apple.GetDashBoxes("com.apple.iTunes", "CATALOGNUMBER")?.FirstOrDefault());
+        return (null, null);
     }
 
     private static string? NullIfEmpty(string? value) =>

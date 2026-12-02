@@ -274,6 +274,8 @@ public class SongMetadata
     public DateTime? ManuallyApprovedAtUtc { get; set; }
 
     public bool OriginalMetadataCaptured { get; set; }
+    public string? OriginalLabel { get; set; }
+    public string? OriginalCatalogNumber { get; set; }
     public string? OriginalArtist { get; set; }
     public string? OriginalAlbumArtist { get; set; }
     public string? OriginalAlbum { get; set; }
@@ -753,6 +755,8 @@ public class SongMetadata
         if (OriginalMetadataCaptured) return;
 
         OriginalMetadataCaptured = true;
+        OriginalLabel = Label;
+        OriginalCatalogNumber = CatalogNumber;
         OriginalArtist = Artist;
         OriginalAlbumArtist = AlbumArtist;
         OriginalAlbum = Album;
@@ -776,6 +780,8 @@ public class SongMetadata
     {
         if (!OriginalMetadataCaptured) return;
 
+        Label = OriginalLabel;
+        CatalogNumber = OriginalCatalogNumber;
         Artist = OriginalArtist;
         AlbumArtist = OriginalAlbumArtist;
         Album = OriginalAlbum;
@@ -1093,6 +1099,20 @@ public class SongMetadata
             RestoreOriginalMetadata();
 
         EnrichmentStatus = EnrichmentStatus.Pending;
+        ClearEnrichmentMatch();
+        ProviderAttempts.Clear();
+
+        ResetLyrics();
+    }
+
+    internal void UseEmbeddedMetadata()
+    {
+        RestoreOriginalMetadata();
+        ClearEnrichmentMatch();
+    }
+
+    private void ClearEnrichmentMatch()
+    {
         AlbumIdentityHealedAtUtc = null;
         MatchedBy = null;
         MatchConfidence = null;
@@ -1113,17 +1133,11 @@ public class SongMetadata
         Genre = null;
         ReleaseDate = null;
         OriginalReleaseDate = null;
-        Label = null;
-        CatalogNumber = null;
         Upc = null;
         Composer = null;
         Copyright = null;
         ArtistSort = null;
         AlbumArtistSort = null;
-
-        ProviderAttempts.Clear();
-
-        ResetLyrics();
     }
 
     /// <summary>

@@ -11,11 +11,11 @@ public sealed partial class MusicBrainzWebService
     // Resolve a provider identity through an explicit relationship, never a same-name search.
     public async Task<MusicBrainzArtistProfile?> ArtistProfileForUrlAsync(string url, CancellationToken ct)
     {
-        var entry = await GetAsync<JsonObject>($"url?resource={Uri.EscapeDataString(url)}&inc=artist-rels&fmt=json", ct);
+        var entry = await GetAsync<JsonObject>($"url?resource={Uri.EscapeDataString(url)}&inc=artist-rels&fmt=json", ct, preserveTransientFailure: true);
         var ids = (entry?["relations"] as JsonArray ?? [])
             .Select(r => (string?)r?["artist"]?["id"]).OfType<string>().Distinct().ToArray();
         if (ids.Length != 1 || !Guid.TryParse(ids[0], out var id)) return null;
-        var artist = await GetAsync<JsonObject>($"artist/{id:D}?inc=aliases+artist-rels+url-rels+annotation&fmt=json", ct);
+        var artist = await GetAsync<JsonObject>($"artist/{id:D}?inc=aliases+artist-rels+url-rels+annotation&fmt=json", ct, preserveTransientFailure: true);
         return artist is null ? null : MapArtistProfile(id, artist);
     }
 

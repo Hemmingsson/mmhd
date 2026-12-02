@@ -132,7 +132,10 @@ internal static class DeezerCatalogJson
         }
 
         return new DeezerCatalogTrack(id, title, artist, albumName, releaseYear, trackNumber, durationSec * 1000, isrc,
-            Artists: artists, AlbumId: track.TryGetProperty("album", out var albumObject) && albumObject.ValueKind == JsonValueKind.Object ? ReadIdAsString(albumObject) : null);
+            Artists: artists, AlbumId: track.TryGetProperty("album", out var albumObject) && albumObject.ValueKind == JsonValueKind.Object ? ReadIdAsString(albumObject) : null,
+            CoverUrl: albumEl.ValueKind == JsonValueKind.Object
+                ? ReadString(albumEl, "cover_medium") ?? ReadString(albumEl, "cover_big") ?? ReadString(albumEl, "cover")
+                : null);
     }
 
     /// <summary>
