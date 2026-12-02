@@ -205,10 +205,62 @@ public class MusicHoarderDbContext : DbContext
         // keep is FilterUserId, read per query.
         var hasUser = _currentUser is not null;
 
+        modelBuilder.Entity<OwnerArtist>(entity =>
+        {
+            entity.ToTable("OwnerArtists");
+            entity.HasQueryFilter(e => !hasUser || e.OwnerUserId == FilterUserId);
+            entity.HasAlternateKey(e => new { e.OwnerUserId, e.Id });
+            entity.HasIndex(e => new { e.OwnerUserId, e.Name }).IsUnique();
+        });
+
+        modelBuilder.Entity<OwnerAlbum>(entity =>
+        {
+            entity.ToTable("OwnerAlbums");
+            entity.HasQueryFilter(e => !hasUser || e.OwnerUserId == FilterUserId);
+            entity.HasAlternateKey(e => new { e.OwnerUserId, e.Id });
+            entity.HasIndex(e => new { e.OwnerUserId, e.ArtistId, e.Title }).IsUnique();
+            entity.HasOne<OwnerArtist>().WithMany().HasForeignKey(e => new { e.OwnerUserId, e.ArtistId })
+                .HasPrincipalKey(e => new { e.OwnerUserId, e.Id }).OnDelete(DeleteBehavior.Restrict);
+        });
+
+        modelBuilder.Entity<OwnerRelease>(entity =>
+        {
+            entity.ToTable("OwnerReleases");
+            entity.HasQueryFilter(e => !hasUser || e.OwnerUserId == FilterUserId);
+            entity.HasAlternateKey(e => new { e.OwnerUserId, e.Id });
+            entity.HasIndex(e => new { e.OwnerUserId, e.AlbumId, e.MusicBrainzReleaseId }).IsUnique();
+            entity.HasOne<OwnerAlbum>().WithMany().HasForeignKey(e => new { e.OwnerUserId, e.AlbumId })
+                .HasPrincipalKey(e => new { e.OwnerUserId, e.Id }).OnDelete(DeleteBehavior.Restrict);
+        });
+
+        modelBuilder.Entity<OwnerSongIdentity>(entity =>
+        {
+            entity.ToTable("OwnerSongIdentities");
+            entity.HasQueryFilter(e => !hasUser || e.OwnerUserId == FilterUserId);
+            entity.HasKey(e => new { e.OwnerUserId, e.SongId });
+            entity.HasOne<OwnerAlbum>().WithMany().HasForeignKey(e => new { e.OwnerUserId, e.AlbumId })
+                .HasPrincipalKey(e => new { e.OwnerUserId, e.Id }).OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne<OwnerRelease>().WithMany().HasForeignKey(e => new { e.OwnerUserId, e.ReleaseId })
+                .HasPrincipalKey(e => new { e.OwnerUserId, e.Id }).OnDelete(DeleteBehavior.Restrict);
+        });
+
+        modelBuilder.Entity<OwnerTrackCredit>(entity =>
+        {
+            entity.ToTable("OwnerTrackCredits");
+            entity.HasQueryFilter(e => !hasUser || e.OwnerUserId == FilterUserId);
+            entity.HasKey(e => new { e.OwnerUserId, e.SongId, e.Position });
+            entity.HasOne<OwnerArtist>().WithMany().HasForeignKey(e => new { e.OwnerUserId, e.ArtistId })
+                .HasPrincipalKey(e => new { e.OwnerUserId, e.Id }).OnDelete(DeleteBehavior.Restrict);
+        });
+
+
         modelBuilder.Entity<SongMetadata>(entity =>
         {
             entity.Property(e => e.Tags).HasDefaultValueSql("ARRAY[]::text[]");
             entity.HasKey(e => e.Id);
+            // The migration points composite FKs at this index. An EF alternate key would
+            // make OwnerUserId immutable even when a file is legitimately reassigned.
+            entity.HasIndex(e => new { e.OwnerUserId, e.Id }).IsUnique();
             entity.HasIndex(e => new { e.OwnerUserId, e.SourcePath }).IsUnique();
             entity.HasIndex(e => new { e.DeletedAtUtc, e.LastModifiedUtc });
             entity.HasIndex(e => new { e.DeletedAtUtc, e.EnrichmentStatus, e.Id });

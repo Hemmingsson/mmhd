@@ -255,6 +255,41 @@ public class SongsListContractTests
         Assert.Equal("01 kind of blue", root.GetProperty("source").GetProperty("title").GetString());
     }
 
+    [Fact]
+    public async Task Review_detail_exposes_each_label_catalog_pair_from_the_same_edition()
+    {
+        await using var db = NewContext();
+        var reviewing = NewSong("/music/Honey Butter Records – Jehan – Sucré Salé EP [HONEY004].mp3");
+        reviewing.EnrichmentStatus = EnrichmentStatus.NeedsReview;
+        reviewing.DiscogsReleaseId = 42;
+        db.Songs.Add(reviewing);
+        foreach (var (file, discogsId, label, catalog) in new[] {
+            ("one", 42, "Honey Butter Records", "HONEY004"),
+            ("two", 42, "Honey Butter Records", "HONEY004"),
+            ("three", 42, "Alternative", "OTHER"),
+            ("four", 99, "Different edition", "SKIP"),
+        })
+        {
+            var member = NewSong($"/music/{file}.mp3");
+            member.DiscogsReleaseId = discogsId;
+            member.EnrichmentStatus = EnrichmentStatus.Matched;
+            member.Label = label;
+            member.CatalogNumber = catalog;
+            db.Songs.Add(member);
+        }
+        await db.SaveChangesAsync();
+
+        using var detail = JsonDocument.Parse(await Written(await SongsEndpoints.GetEnrichmentDetail(reviewing.Id, db)));
+        var root = detail.RootElement;
+        Assert.Equal("HONEY004", root.GetProperty("filenameSuggestion").GetProperty("catalogNumber").GetString());
+        var suggestions = root.GetProperty("librarySuggestions");
+        Assert.Equal(2, suggestions.GetArrayLength());
+        Assert.Equal("Honey Butter Records", suggestions[0].GetProperty("label").GetString());
+        Assert.Equal("HONEY004", suggestions[0].GetProperty("catalogNumber").GetString());
+        Assert.Equal(2, suggestions[0].GetProperty("trackCount").GetInt32());
+        Assert.Equal("OTHER", suggestions[1].GetProperty("catalogNumber").GetString());
+    }
+
     /// <summary>The body exactly as the result writes it to the wire.</summary>
     private static async Task<string> Written(IResult result)
     {

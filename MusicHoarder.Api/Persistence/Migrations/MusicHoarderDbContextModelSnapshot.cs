@@ -16,7 +16,7 @@ partial class MusicHoarderDbContextModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261125202016_ResumeDiscogsListings";
+    public override string LastMigrationId => "20261126013349_OwnerLibraryIdentities";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -2638,6 +2638,125 @@ partial class MusicHoarderDbContextModelSnapshot : ModelSnapshot
                 b.ToTable("ListeningEvents");
             });
 
+        modelBuilder.Entity("MusicHoarder.Api.Persistence.OwnerAlbum", b =>
+            {
+                var id = b.Property<int>("Id")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("integer");
+
+                NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(id);
+
+                b.Property<int>("ArtistId")
+                    .HasColumnType("integer");
+
+                b.Property<Guid>("OwnerUserId")
+                    .HasColumnType("uuid");
+
+                b.Property<string>("Title")
+                    .IsRequired()
+                    .HasColumnType("text");
+
+                b.HasKey("Id");
+
+                b.HasIndex("OwnerUserId", "ArtistId", "Title")
+                    .IsUnique();
+
+                b.ToTable("OwnerAlbums");
+            });
+
+        modelBuilder.Entity("MusicHoarder.Api.Persistence.OwnerArtist", b =>
+            {
+                var id = b.Property<int>("Id")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("integer");
+
+                NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(id);
+
+                b.Property<string>("Name")
+                    .IsRequired()
+                    .HasColumnType("text");
+
+                b.Property<Guid>("OwnerUserId")
+                    .HasColumnType("uuid");
+
+                b.HasKey("Id");
+
+                b.HasIndex("OwnerUserId", "Name")
+                    .IsUnique();
+
+                b.ToTable("OwnerArtists");
+            });
+
+        modelBuilder.Entity("MusicHoarder.Api.Persistence.OwnerRelease", b =>
+            {
+                var id = b.Property<int>("Id")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("integer");
+
+                NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(id);
+
+                b.Property<int>("AlbumId")
+                    .HasColumnType("integer");
+
+                b.Property<string>("MusicBrainzReleaseId")
+                    .IsRequired()
+                    .HasColumnType("text");
+
+                b.Property<Guid>("OwnerUserId")
+                    .HasColumnType("uuid");
+
+                b.HasKey("Id");
+
+                b.HasIndex("OwnerUserId", "AlbumId", "MusicBrainzReleaseId")
+                    .IsUnique();
+
+                b.ToTable("OwnerReleases");
+            });
+
+        modelBuilder.Entity("MusicHoarder.Api.Persistence.OwnerSongIdentity", b =>
+            {
+                b.Property<Guid>("OwnerUserId")
+                    .HasColumnType("uuid");
+
+                b.Property<int>("SongId")
+                    .HasColumnType("integer");
+
+                b.Property<int?>("AlbumId")
+                    .HasColumnType("integer");
+
+                b.Property<int?>("ReleaseId")
+                    .HasColumnType("integer");
+
+                b.HasKey("OwnerUserId", "SongId");
+
+                b.HasIndex("OwnerUserId", "AlbumId");
+
+                b.HasIndex("OwnerUserId", "ReleaseId");
+
+                b.ToTable("OwnerSongIdentities");
+            });
+
+        modelBuilder.Entity("MusicHoarder.Api.Persistence.OwnerTrackCredit", b =>
+            {
+                b.Property<Guid>("OwnerUserId")
+                    .HasColumnType("uuid");
+
+                b.Property<int>("SongId")
+                    .HasColumnType("integer");
+
+                b.Property<int>("Position")
+                    .HasColumnType("integer");
+
+                b.Property<int>("ArtistId")
+                    .HasColumnType("integer");
+
+                b.HasKey("OwnerUserId", "SongId", "Position");
+
+                b.HasIndex("OwnerUserId", "ArtistId");
+
+                b.ToTable("OwnerTrackCredits");
+            });
+
         modelBuilder.Entity("MusicHoarder.Api.Persistence.PlaybackSession", b =>
             {
                 var id = b.Property<int>("Id")
@@ -3231,6 +3350,9 @@ partial class MusicHoarderDbContextModelSnapshot : ModelSnapshot
                 b.Property<string>("OriginalArtists")
                     .HasColumnType("text");
 
+                b.Property<string>("OriginalCatalogNumber")
+                    .HasColumnType("text");
+
                 b.Property<int?>("OriginalDiscNumber")
                     .HasColumnType("integer");
 
@@ -3238,6 +3360,9 @@ partial class MusicHoarderDbContextModelSnapshot : ModelSnapshot
                     .HasColumnType("boolean");
 
                 b.Property<string>("OriginalIsrc")
+                    .HasColumnType("text");
+
+                b.Property<string>("OriginalLabel")
                     .HasColumnType("text");
 
                 b.Property<bool>("OriginalMetadataCaptured")
@@ -3396,6 +3521,9 @@ partial class MusicHoarderDbContextModelSnapshot : ModelSnapshot
                 b.HasIndex("OwnerUserId", "DiscogsMasterId");
 
                 b.HasIndex("OwnerUserId", "DiscogsReleaseId");
+
+                b.HasIndex("OwnerUserId", "Id")
+                    .IsUnique();
 
                 b.HasIndex("OwnerUserId", "SourcePath")
                     .IsUnique();
@@ -4692,6 +4820,55 @@ partial class MusicHoarderDbContextModelSnapshot : ModelSnapshot
                     .OnDelete(DeleteBehavior.SetNull);
 
                 b.Navigation("Song");
+            });
+
+        modelBuilder.Entity("MusicHoarder.Api.Persistence.OwnerAlbum", b =>
+            {
+                b.HasOne("MusicHoarder.Api.Persistence.OwnerArtist", null)
+                    .WithMany()
+                    .HasForeignKey("OwnerUserId", "ArtistId")
+                    .HasPrincipalKey("OwnerUserId", "Id")
+                    .OnDelete(DeleteBehavior.Restrict)
+                    .IsRequired();
+            });
+
+        modelBuilder.Entity("MusicHoarder.Api.Persistence.OwnerRelease", b =>
+            {
+                b.HasOne("MusicHoarder.Api.Persistence.OwnerAlbum", null)
+                    .WithMany()
+                    .HasForeignKey("OwnerUserId", "AlbumId")
+                    .HasPrincipalKey("OwnerUserId", "Id")
+                    .OnDelete(DeleteBehavior.Restrict)
+                    .IsRequired();
+            });
+
+        modelBuilder.Entity("MusicHoarder.Api.Persistence.OwnerSongIdentity", b =>
+            {
+                b.HasOne("MusicHoarder.Api.Persistence.OwnerAlbum", null)
+                    .WithMany()
+                    .HasForeignKey("OwnerUserId", "AlbumId")
+                    .HasPrincipalKey("OwnerUserId", "Id")
+                    .OnDelete(DeleteBehavior.Restrict);
+
+                b.HasOne("MusicHoarder.Api.Persistence.OwnerRelease", null)
+                    .WithMany()
+                    .HasForeignKey("OwnerUserId", "ReleaseId")
+                    .HasPrincipalKey("OwnerUserId", "Id")
+                    .OnDelete(DeleteBehavior.Restrict);
+
+
+            });
+
+        modelBuilder.Entity("MusicHoarder.Api.Persistence.OwnerTrackCredit", b =>
+            {
+                b.HasOne("MusicHoarder.Api.Persistence.OwnerArtist", null)
+                    .WithMany()
+                    .HasForeignKey("OwnerUserId", "ArtistId")
+                    .HasPrincipalKey("OwnerUserId", "Id")
+                    .OnDelete(DeleteBehavior.Restrict)
+                    .IsRequired();
+
+
             });
 
         modelBuilder.Entity("MusicHoarder.Api.Persistence.Playlist", b =>

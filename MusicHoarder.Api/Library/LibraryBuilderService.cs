@@ -32,6 +32,26 @@ public interface ILibraryTagWriter
     Task WriteTagsAsync(string path, SongMetadata song, AlbumIdentity albumIdentity, CancellationToken ct = default);
 }
 
+internal sealed record EffectiveDiscogsTags(string[] Genres, string? ReleaseId, string[] AlbumGenres, string[] AlbumStyles)
+{
+    internal static async Task<EffectiveDiscogsTags> ResolveAsync(SongMetadata song, AlbumIdentity albumIdentity,
+        DiscogsGenreLookup? discogs, CancellationToken ct)
+    {
+        var release = discogs is not null && song.EnrichmentStatus == EnrichmentStatus.Matched
+            && !song.IsUnreleased && Guid.TryParse(albumIdentity.MusicBrainzReleaseId, out var mbid)
+            ? await discogs.FindAsync(mbid, ct) : null;
+        if (release is not null && !release.Matches(albumIdentity)) release = null;
+
+        var genres = release is not null && !albumIdentity.IsCompilation && !release.Compilation
+            ? DiscogsGenres.Tags(song.Genre)
+                .Concat(release.Styles.SelectMany(DiscogsGenres.Tags))
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToArray()
+            : DiscogsGenres.Tags(song.Genre);
+        return new(genres, release?.Id.ToString(CultureInfo.InvariantCulture), release?.Genres ?? [], release?.Styles ?? []);
+    }
+}
+
 public class TagLibLibraryTagWriter(DiscogsGenreLookup? discogs = null) : ILibraryTagWriter
 {
     private const string VariousArtists = "Various Artists";
@@ -54,11 +74,7 @@ public class TagLibLibraryTagWriter(DiscogsGenreLookup? discogs = null) : ILibra
     {
         ct.ThrowIfCancellationRequested();
 
-        var release = discogs is not null && song.EnrichmentStatus == EnrichmentStatus.Matched
-            && !song.IsUnreleased && Guid.TryParse(albumIdentity.MusicBrainzReleaseId, out var mbid)
-            ? await discogs.FindAsync(mbid, ct) : null;
-        if (release is not null && !release.Matches(albumIdentity)) release = null;
-
+        var effective = await EffectiveDiscogsTags.ResolveAsync(song, albumIdentity, discogs, ct);
         using var tagFile = OpenForTagging(path);
         var tag = tagFile.Tag;
 
@@ -104,12 +120,7 @@ public class TagLibLibraryTagWriter(DiscogsGenreLookup? discogs = null) : ILibra
         // GENRE/TCON/©gen, COMPOSER/TCOM/©wrt, COPYRIGHT/TCOP/cprt, ARTISTSORT/TSOP/soar,
         // ALBUMARTISTSORT/TSO2/soaa). Multi-values become real repeated frames; empty clears the frame.
         // Discogs genres land in the file only — never mutate song.Genre (that would persist to the DB).
-        tag.Genres = release is not null && !compilation && !release.Compilation
-            ? DiscogsGenres.Tags(song.Genre)
-                .Concat(release.Styles.SelectMany(DiscogsGenres.Tags))
-                .Distinct(StringComparer.OrdinalIgnoreCase)
-                .ToArray()
-            : DiscogsGenres.Tags(song.Genre);
+        tag.Genres = effective.Genres;
         tag.Composers = MultiValue.Split(song.Composer);
         tag.Copyright = NullIfEmpty(song.Copyright);
         // Sort names align positionally with the single-value display ARTIST / the album artist.
@@ -139,10 +150,9 @@ public class TagLibLibraryTagWriter(DiscogsGenreLookup? discogs = null) : ILibra
             if (tagFile.GetTag(TagLib.TagTypes.Id3v2, false) is TagLib.Id3v2.Tag id3) SetId3UserText(id3, name, values);
             if (tagFile.GetTag(TagLib.TagTypes.Apple, false) is TagLib.Mpeg4.AppleTag apple) SetDash(apple, name, values);
         }
-        AlbumField("DISCOGS_RELEASE_ID",
-            release is not null ? [release.Id.ToString(CultureInfo.InvariantCulture)] : []);
-        AlbumField("DISCOGS_ALBUM_GENRE", release?.Genres ?? []);
-        AlbumField("DISCOGS_ALBUM_STYLE", release?.Styles ?? []);
+        AlbumField("DISCOGS_RELEASE_ID", effective.ReleaseId is {} id ? [id] : []);
+        AlbumField("DISCOGS_ALBUM_GENRE", effective.AlbumGenres);
+        AlbumField("DISCOGS_ALBUM_STYLE", effective.AlbumStyles);
         tagFile.Save();
     }
 
@@ -873,15 +883,7 @@ public class LibraryBuilderService(
             return map;
         }
 
-        var allMembers = await db.Songs
-            .IgnoreQueryFilters()
-            .AsNoTracking()
-            .Where(s => s.DeletedAtUtc == null && !s.IsSynthetic)
-            // AlbumGroupKey carries OwnerUserId, so a demo album can't cross into an owner's election;
-            // excluded anyway since demo rows never build.
-            .ExcludingDemoTenant()
-            .Where(s => !s.IsDuplicate && !s.IsUnreleased)
-            .Where(s => s.EnrichmentStatus == EnrichmentStatus.Matched)
+        var allMembers = await ElectionMembers(db.Songs.IgnoreQueryFilters())
             .ToListAsync(ct);
 
         var grouped = allMembers
@@ -896,6 +898,16 @@ public class LibraryBuilderService(
 
         return map;
     }
+
+    internal static IQueryable<SongMetadata> ElectionMembers(IQueryable<SongMetadata> songs) =>
+        songs
+            .AsNoTracking()
+            .Where(s => s.DeletedAtUtc == null && !s.IsSynthetic)
+            // AlbumGroupKey carries OwnerUserId, so a demo album can't cross into an owner's election;
+            // excluded anyway since demo rows never build.
+            .ExcludingDemoTenant()
+            .Where(s => !s.IsDuplicate && !s.IsUnreleased)
+            .Where(s => s.EnrichmentStatus == EnrichmentStatus.Matched);
 
     // The reconciled identity for a candidate's logical album, or null when reconciliation is disabled,
     // the map has no election for it, or the track keeps its own per-song tags (NeedsReview/unreleased).

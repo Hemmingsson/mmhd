@@ -1,4 +1,6 @@
+using MusicHoarder.Api.Library;
 using System.IO.Abstractions;
+using Microsoft.Extensions.Caching.Memory;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
 using MusicHoarder.Api.Artwork;
@@ -18,6 +20,117 @@ public class IndexServiceTests : IDisposable
 {
     private readonly string tempDir =
         Directory.CreateDirectory(Path.Combine(Path.GetTempPath(), $"mh-indextest-{Guid.NewGuid():N}")).FullName;
+
+    [MusicHoarder.Api.Tests.Persistence.PostgresFact]
+    public async Task WritesAndRollbackPreserveMetadata()
+    {
+        await using var database = await MusicHoarder.Api.Tests.Persistence.PostgresTestDatabase.CreateAsync();
+        await using var db = database.NewContext();
+        var owner = WellKnownUsers.OwnerId;
+        var path = Path.Combine(tempDir, "track.mp3");
+        await File.WriteAllBytesAsync(path, [1, 2, 3]);
+        await CreateService(db).IndexAsync(owner, tempDir);
+        var song = await db.Songs.SingleAsync();
+        Assert.Null((await db.Set<OwnerSongIdentity>().SingleAsync()).AlbumId);
+        song.ApplyEnrichmentMatch(new("Track artist", "Band", "Track", 2000, 1, null, "edition",
+            null, null, null, "test", 1, null, EnrichmentStatus.NeedsReview, Album: "Candidate", Artists: "First;Second"));
+        await db.SaveChangesAsync();
+        Assert.Equal("Candidate", (await db.Set<OwnerAlbum>().SingleAsync()).Title);
+        var ordered = from credit in db.Set<OwnerTrackCredit>() join artist in db.Set<OwnerArtist>()
+                      on credit.ArtistId equals artist.Id orderby credit.Position select artist.Name;
+        Assert.Equal(["First", "Second"], await ordered.ToListAsync());
+        await MusicHoarder.Api.Endpoints.SongsEndpoints.ManualReviewTrack(song.Id,
+            new("approve", Album: "Chosen"), db);
+        db.ChangeTracker.Clear();
+        song = await db.Songs.SingleAsync();
+        Assert.True(song.IsManuallyApproved);
+        Assert.Equal(path, song.SourcePath);
+        Assert.Equal("Chosen", (await OwnerAlbumRead.Query(db).SingleAsync()).Title);
+        var caller = new CurrentUser(owner, "owner@example.test", UserRole.Admin, "Owner");
+        async Task<string> Albums(bool linked)
+        {
+            var result = await MusicHoarder.Api.Endpoints.AlbumsEndpoints.ListAlbums(db,
+                MusicHoarder.Api.Tests.Sharing.TestLibraryScope.For(caller), default, builtOnly: false, ownerIdentities: linked);
+            return System.Text.Json.JsonSerializer.Serialize(((Microsoft.AspNetCore.Http.IValueHttpResult)result).Value);
+        }
+        var legacy = await Albums(false);
+        Assert.Contains("Chosen", legacy);
+        Assert.Equal(legacy, await Albums(true));
+        var preview = await MusicHoarder.Api.Endpoints.AlbumsEndpoints.PreviewSongTags(song.Id, db, default,
+            Microsoft.Extensions.Options.Options.Create(new MusicEnricherOptions()), new AlbumIdentityReconciler());
+        var tags = System.Text.Json.JsonSerializer.SerializeToElement(((Microsoft.AspNetCore.Http.IValueHttpResult)preview).Value);
+        Assert.Equal("Chosen", tags.GetProperty("Projected").GetProperty("Album").GetString());
+        Assert.Empty(tags.GetProperty("Differences").EnumerateArray());
+        // A deliberate difference proves each reader actually uses its selected source.
+        await db.Set<OwnerAlbum>().Where(a => a.Title == "Chosen")
+            .ExecuteUpdateAsync(u => u.SetProperty(a => a.Title, "Shadow spelling"));
+        Assert.Contains("Shadow spelling", await Albums(true));
+        var shadowPreview = await MusicHoarder.Api.Endpoints.AlbumsEndpoints.PreviewSongTags(song.Id, db, default,
+            Microsoft.Extensions.Options.Options.Create(new MusicEnricherOptions()), new AlbumIdentityReconciler());
+        var shadowTags = System.Text.Json.JsonSerializer.SerializeToElement(((Microsoft.AspNetCore.Http.IValueHttpResult)shadowPreview).Value);
+        Assert.Equal(["Album"], shadowTags.GetProperty("Differences").EnumerateArray().Select(d => d.GetString()));
+        Assert.Equal(legacy, await Albums(false));
+    }
+
+    [MusicHoarder.Api.Tests.Persistence.PostgresFact]
+    public async Task PreviewReflectsDiscogsTagsForEachEdition()
+    {
+        await using var database = await MusicHoarder.Api.Tests.Persistence.PostgresTestDatabase.CreateAsync();
+        await using var db = database.NewContext();
+        var path = Path.Combine(tempDir, "track.flac");
+        File.Copy(Path.Combine(AppContext.BaseDirectory, "Fixtures", "silence.flac"), path);
+        await CreateService(db).IndexAsync(WellKnownUsers.OwnerId, tempDir);
+        var song = await db.Songs.SingleAsync();
+        var first = Guid.NewGuid();
+        var second = Guid.NewGuid();
+        song.Album = "Record";
+        song.AlbumArtist = "Band";
+        song.Genre = "Ambient";
+        song.EnrichmentStatus = EnrichmentStatus.Matched;
+        song.MusicBrainzReleaseId = first.ToString();
+        await db.SaveChangesAsync();
+        await db.Set<OwnerRelease>().ExecuteUpdateAsync(u => u.SetProperty(r => r.MusicBrainzReleaseId, second.ToString()));
+
+        using var cache = new MemoryCache(new MemoryCacheOptions());
+        var lookup = new DiscogsGenreLookup(null!, null!, cache, NullLogger<DiscogsGenreLookup>.Instance, TimeProvider.System);
+        var writer = new TagLibLibraryTagWriter(lookup);
+        var editions = new[] { ("Legacy", first, 11, "Drone", "Electronic"), ("Projected", second, 22, "Minimal", "Techno") };
+        foreach (var (_, mbid, id, style, genre) in editions)
+            cache.Set($"discogs-release:{mbid:D}", new DiscogsGenreLookup.CacheEntry(
+                new(id, "Record", [new("Band")], [genre], [style], [])));
+
+        var result = await MusicHoarder.Api.Endpoints.AlbumsEndpoints.PreviewSongTags(song.Id, db, default,
+            Microsoft.Extensions.Options.Options.Create(new MusicEnricherOptions()), new AlbumIdentityReconciler(), lookup);
+        var preview = System.Text.Json.JsonSerializer.SerializeToElement(((Microsoft.AspNetCore.Http.IValueHttpResult)result).Value);
+        foreach (var (side, mbid, _, _, _) in editions)
+        {
+            var identity = AlbumIdentity.FromSong(song) with { MusicBrainzReleaseId = mbid.ToString() };
+            foreach (var extension in new[] { "flac", "mp3", "m4a" })
+            {
+                var audio = Path.ChangeExtension(path, extension);
+                if (!File.Exists(audio))
+                    File.Copy(Path.Combine(AppContext.BaseDirectory, "Fixtures", $"silence.{extension}"), audio);
+                await writer.WriteTagsAsync(audio, song, identity);
+                using var file = TagLib.File.Create(audio);
+                var tags = preview.GetProperty(side);
+                Assert.Equal(string.Join("; ", file.Tag.Genres), tags.GetProperty("Genre").GetString());
+                foreach (var (field, frame) in new[] { ("DiscogsReleaseId", "DISCOGS_RELEASE_ID"),
+                             ("DiscogsAlbumGenre", "DISCOGS_ALBUM_GENRE"), ("DiscogsAlbumStyle", "DISCOGS_ALBUM_STYLE") })
+                {
+                    var values = extension switch
+                    {
+                        "mp3" => TagLib.Id3v2.UserTextInformationFrame.Get(
+                            (TagLib.Id3v2.Tag)file.GetTag(TagLib.TagTypes.Id3v2), frame, false).Text,
+                        "m4a" => ((TagLib.Mpeg4.AppleTag)file.GetTag(TagLib.TagTypes.Apple)).GetDashBoxes("com.apple.iTunes", frame),
+                        _ => ((TagLib.Ogg.XiphComment)file.GetTag(TagLib.TagTypes.Xiph)).GetField(frame)
+                    };
+                    Assert.Equal(Assert.Single(values), tags.GetProperty(field).GetString());
+                }
+            }
+        }
+        Assert.Equal(["MusicBrainzReleaseId", "Genre", "DiscogsReleaseId", "DiscogsAlbumGenre", "DiscogsAlbumStyle"],
+            preview.GetProperty("Differences").EnumerateArray().Select(d => d.GetString()));
+    }
 
     [Fact]
     public async Task Index_SetsHasCoverArt_FromSiblingFolderImage()
@@ -125,6 +238,33 @@ public class IndexServiceTests : IDisposable
         Assert.True(row.IndexedAtUtc > acquired);         // ...so the index stamp moved
         Assert.Null(row.LibraryBuiltAtUtc);               // ...and the build stamp was cleared
         Assert.Equal(acquired, row.AcquiredAtUtc);        // but the acquisition time stands still
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Changed_source_updates_the_original_release_tags_and_respects_manual_approval(bool locked)
+    {
+        var path = Path.Combine(tempDir, "changed.mp3");
+        await File.WriteAllBytesAsync(path, [1, 2, 3]);
+        await using var db = NewContext();
+        var song = Seed(path.Replace('\\', '/'));
+        song.FileSizeBytes = 999;
+        song.Label = "Old embedded label";
+        song.CaptureOriginalMetadata();
+        song.Label = "Previous review";
+        if (locked) song.LockManualApproval();
+        db.Songs.Add(song);
+        await db.SaveChangesAsync();
+
+        var scanner = new StubFileScanner("New Records", "NEW04");
+        await CreateService(db, scanner: scanner).IndexAsync(Guid.NewGuid(), tempDir);
+
+        var row = await db.Songs.IgnoreQueryFilters().SingleAsync();
+        Assert.Equal("New Records", row.OriginalLabel);
+        Assert.Equal("NEW04", row.OriginalCatalogNumber);
+        Assert.Equal(locked ? "Previous review" : "New Records", row.Label);
+        Assert.Equal(locked ? null : "NEW04", row.CatalogNumber);
     }
 
     [Fact]
@@ -341,8 +481,8 @@ public class IndexServiceTests : IDisposable
     // applies to the configured source root, so those tests also point sourceDirectory at the temp dir.
     private static IndexService CreateService(
         MusicHoarderDbContext db, int settleSeconds = 0, string sourceDirectory = "/source",
-        string downloadDirectory = "") => new(
-        new StubFileScanner(),
+        string downloadDirectory = "", IFileScanner? scanner = null) => new(
+        scanner ?? new StubFileScanner(),
         db,
         new ScanProgressTracker(),
         new StubOwnerLookup(),
@@ -365,7 +505,7 @@ public class IndexServiceTests : IDisposable
     }
 
     // Returns metadata as the real scanner would for an untagged file with no embedded art.
-    private sealed class StubFileScanner : IFileScanner
+    private sealed class StubFileScanner(string? label = null, string? catalogNumber = null) : IFileScanner
     {
         public Task<SongMetadata?> ScanFileAsync(string filePath, bool tagsOnly = false, CancellationToken ct = default)
         {
@@ -381,6 +521,8 @@ public class IndexServiceTests : IDisposable
                 IndexedAtUtc = indexedAt,
                 AcquiredAtUtc = SongMetadata.SeedAcquiredAt(lastModified, indexedAt),
                 HasCoverArt = false,
+                Label = label,
+                CatalogNumber = catalogNumber,
             });
         }
     }
