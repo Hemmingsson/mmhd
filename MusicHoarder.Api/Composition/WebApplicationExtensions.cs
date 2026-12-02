@@ -37,6 +37,7 @@ public static class WebApplicationExtensions
         app.MapBackgroundWorkEndpoints();
         app.MapListeningEndpoints();
         app.MapSongsEndpoints();
+        app.MapAlbumReviewEndpoints();
         app.MapMusicVideoEndpoints();
         app.MapDuplicatesEndpoints();
         app.MapArtistDedupEndpoints();

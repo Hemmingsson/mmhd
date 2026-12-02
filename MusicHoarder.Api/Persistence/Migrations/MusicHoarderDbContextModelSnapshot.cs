@@ -3231,6 +3231,9 @@ partial class MusicHoarderDbContextModelSnapshot : ModelSnapshot
                 b.Property<string>("OriginalArtists")
                     .HasColumnType("text");
 
+                b.Property<string>("OriginalCatalogNumber")
+                    .HasColumnType("text");
+
                 b.Property<int?>("OriginalDiscNumber")
                     .HasColumnType("integer");
 
@@ -3238,6 +3241,9 @@ partial class MusicHoarderDbContextModelSnapshot : ModelSnapshot
                     .HasColumnType("boolean");
 
                 b.Property<string>("OriginalIsrc")
+                    .HasColumnType("text");
+
+                b.Property<string>("OriginalLabel")
                     .HasColumnType("text");
 
                 b.Property<bool>("OriginalMetadataCaptured")
